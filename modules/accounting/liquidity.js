@@ -99,10 +99,10 @@ async function collectEvents(ids, from, to, asOf, issues) {
     }
   } catch (e) { issues.push('طلبات التحويل: ' + e.message); }
   for (const id of ids) {
-    const inv = await rpc('open_invoices', { p_company: id, p_as_of: asOf, p_party: null }, 'accounting');
+    const inv = await rpc('open_invoices_net', { p_company: id, p_as_of: asOf, p_party: null }, 'accounting');
     for (const r of inv) {
       const rem = Number(r.remaining);
-      if (!r.invoice_no || Math.abs(rem) < 0.005) continue;
+      if (!r.invoice_no || rem < 0.005) continue;
       const due = r.due_date || r.invoice_date || asOf;
       events.push({ date: due < from ? from : due, origDue: due, overdue: due < from, company: id, kind: r.side === 'customer' ? 'in' : 'out',
         label: `${r.party_name} — ${r.invoice_no}`, amount: r.side === 'customer' ? rem : -rem, entry: r.entry_id });
@@ -255,7 +255,7 @@ export function renderAging(el) {
   const asOf = dateInput(today());
   const side = h('select', { class: 'input', style: { width: 'auto' } }, h('option', { value: 'customer' }, 'العملاء (لنا)'), h('option', { value: 'supplier' }, 'الموردون (علينا)'));
   const go = frame(el, [sel, side, h('span', {}, 'في'), asOf], async (out) => {
-    const rows = (await rpc('open_invoices', { p_company: sel.value, p_as_of: asOf.value, p_party: null }, 'accounting'))
+    const rows = (await rpc('open_invoices_net', { p_company: sel.value, p_as_of: asOf.value, p_party: null }, 'accounting'))
       .filter((r) => r.side === side.value && Math.abs(Number(r.remaining)) >= 0.005);
     const bucket = (r) => {
       if (!r.invoice_no) return 'un';
@@ -272,7 +272,7 @@ export function renderAging(el) {
     const col = (k) => list.reduce((s, p) => s + p[k], 0);
     out.replaceChildren(h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, h('strong', {}, `أعمار ${side.value === 'customer' ? 'ديون العملاء' : 'أرصدة الموردين'} — ${cname(sel.value)}`),
-        h('span', { class: 'help' }, 'الاستحقاق = المكتوب على الفاتورة، وإلا تاريخها + مدة سداد الطرف (من شاشة العملاء والموردين). اضغط على الطرف لعرض فواتيره.')),
+        h('span', { class: 'help' }, 'الاستحقاق = المكتوب على الفاتورة، وإلا تاريخها + مدة سداد الطرف (من شاشة العملاء والموردين). أي رصيد للطرف (مرتجع، مقاصة، دفعة مقدمة، دفعة برقم مختلف) يتخصم من أقدم فواتيره، فالإجمالي = رصيد كشف حسابه. اضغط على الطرف لعرض فواتيره.')),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report aging' },
         h('thead', {}, h('tr', {}, h('th', {}, 'الطرف'), ...BUCKETS.map(([, t]) => h('th', {}, t)), h('th', {}, 'الإجمالي'))),
         h('tbody', {}, list.length ? list.map((p) => h('tr', { onclick: () => partyDetails(p) }, h('td', {}, p.name),

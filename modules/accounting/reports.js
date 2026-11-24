@@ -340,11 +340,23 @@ const ELIM_NOTE = 'الاستبعاد: الذمم والإيرادات والم�
 
 export function renderIncome(el) {
   let company;
-  const sel = companySelect((v) => { company = v; cmp.disabled = !v; go(); }, { includeAll: CONSOL }); company = sel.value;
+  const sel = companySelect((v) => { company = v; cmp.disabled = !v || mg.checked; mgw.style.display = v ? '' : 'none'; go(); }, { includeAll: CONSOL }); company = sel.value;
   const from = dateInput(yearStart()); const to = dateInput(today());
   const cmp = h('select', { class: 'input', style: { width: 'auto' } }, h('option', { value: '' }, 'بدون مقارنة'),
     h('option', { value: 'prev_year' }, 'نفس الفترة من السنة السابقة'), h('option', { value: 'prev_period' }, 'الفترة السابقة'));
-  const go = frame(el, [sel, h('span', {}, 'من'), from, h('span', {}, 'إلى'), to, cmp], async (out) => {
+  // عرض إداري: تعاملات الشركات الشقيقة في قسم منفصل (القائمة الرسمية لا تتغير)
+  const mg = h('input', { type: 'checkbox', onchange: () => { cmp.disabled = !company || mg.checked; go(); } });
+  const mgw = h('label', { class: 'check', title: 'فواتير ريان والقيادة وأي شركة شقيقة تظهر في قسم لوحدها في الآخر، خارج المصروفات والإيرادات. للعرض فقط — القائمة الرسمية والقيود ما بتتغيرش.', style: { display: company ? '' : 'none' } },
+    mg, ' عرض إداري: بدون تعاملات الشقيقات');
+  const go = frame(el, [sel, h('span', {}, 'من'), from, h('span', {}, 'إلى'), to, cmp, mgw], async (out) => {
+    if (company && mg.checked) {
+      const rows = await rpc('income_statement_ex_sisters', { p_company: company, p_from: from.value, p_to: to.value }, 'accounting');
+      out.replaceChildren(h('h2', { class: 'fin-title' }, `قائمة الدخل (عرض إداري) — ${state.companyName(company)}`),
+        h('p', { class: 'help', style: { margin: '0 0 8px' } }, 'عرض إداري: الإيرادات والمصروفات مع الشركات الشقيقة (الأطراف المعلَّمة «شركة شقيقة») خارج الأقسام وفي قسم منفصل في الآخر. القائمة الرسمية لا تتغير.'),
+        statementTable(rows, false, [`${from.value} — ${to.value}`]));
+      return { name: 'قائمة الدخل (عرض إداري)', print: { period: `من ${from.value} إلى ${to.value} — بدون تعاملات الشركات الشقيقة`, fit: true, sign: true },
+        aoa: [['البند', 'الكود', `${from.value} — ${to.value}`], ...rows.map((r) => [r.label, r.account_code || '', r.amount === null ? '' : Number(r.amount)])] };
+    }
     let cf = null, ct = null;
     if (cmp.value === 'prev_year') {
       const sh = (d) => { const x = new Date(d); x.setFullYear(x.getFullYear() - 1); return x.toISOString().slice(0, 10); };
