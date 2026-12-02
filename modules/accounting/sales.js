@@ -1,12 +1,13 @@
 // فواتير المبيعات والإشعارات الدائنة
 //   الفاتورة الرسمية تصدر من المنارة: تُسجَّل هنا برقمها وتُربط بالعقد أو أمر الشراء والمشروع.
 //   مسودة ← إرسال للاعتماد (تظهر في القيود المقترحة) ← الاعتماد = قيد + احتسابها على العقد/أمر الشراء
-import { acc, rpc } from '../../shared/sb.js';
-import { h, fmt, modal, toast, confirmDialog } from '../../shared/ui.js';
+import { acc, rpc, selectAll } from '../../shared/sb.js';
+import { h, fmt, modal, toast, confirmDialog, askReason } from '../../shared/ui.js';
 import { state } from '../../shared/state.js';
 import { loadLookups, picker, today } from './lookups.js';
 import { N, dateInput } from './reports.js';
 import { openEntry } from './register.js';
+import { invKey } from '../../shared/invkey.js';
 
 const ids = () => (state.selectedCompanies.length ? state.selectedCompanies : state.companies().map((c) => c.id));
 const STATE = {
@@ -16,6 +17,44 @@ const BK = { normal: 'فاتورة', progress: 'مستخلص', advance: 'دفع�
 const REF = { customer: 'عقد', po: 'أمر شراء' };
 const badge = (s) => h('span', { class: 'badge ' + (STATE[s]?.[1] || '') }, STATE[s]?.[0] || s);
 const accId = (id) => (id && String(id).startsWith('p:') ? String(id).split(':')[2] : id || null);
+const near0 = (v) => Math.abs(Number(v) || 0) < 0.005;
+
+// حالة السداد بالصافي (مثل كشف الحساب ولوحة التحكم): Map(id ← { amount, remaining, paid }) — null إذا لم يُطبَّق التحديث 041
+async function paidStatus(list) {
+  const out = new Map();
+  try {
+    for (let i = 0; i < list.length; i += 500) {
+      const res = await rpc('sales_paid_status', { p_ids: list.slice(i, i + 500) }, 'accounting');
+      (res || []).forEach((x) => out.set(x.sales_id, { amount: Number(x.amount), remaining: Number(x.remaining), paid: Number(x.amount) - Number(x.remaining) }));
+    }
+  } catch { return null; }
+  return out;
+}
+// الفواتير المربوطة بعقد/أمر شراء بعد الاعتماد (contract_links): Map(قيد الفاتورة ← [روابط])
+async function linksByEntry(companyIds) {
+  const [{ data: ls }, { data: cs }] = await Promise.all([
+    selectAll(() => acc.from('contract_links').select('id, contract_id, entry_id, invoice_no, net_amount, created_at').in('company_id', companyIds).eq('status', 'active').order('id')),
+    selectAll(() => acc.from('contracts').select('id, contract_no, kind, title').in('company_id', companyIds).order('id')),
+  ]);
+  const cmap = new Map((cs || []).map((c) => [c.id, c]));
+  const out = new Map();
+  (ls || []).forEach((l) => { if (!out.has(l.entry_id)) out.set(l.entry_id, []); out.get(l.entry_id).push({ ...l, contract: cmap.get(l.contract_id) }); });
+  return out;
+}
+const linkText = (k) => `${REF[k.contract?.kind] || 'عقد'} ${k.contract?.contract_no || ''}`;
+
+// خلية «الباقي»: بالصافي، ومعه تحته الباقي المربوط برقم الفاتورة إذا اختلف
+function leftCell(r, st) {
+  const strictLeft = Number(r.net_amount) - Number(r.settled || 0);
+  if (!st) return near0(strictLeft) ? h('span', { class: 'badge ok' }, 'مسددة') : N(strictLeft);
+  const tip = `بالصافي (مثل كشف الحساب): المسدد ${fmt.num(st.paid)} — الباقي ${fmt.num(st.remaining)}\n`
+    + `بالربط برقم الفاتورة فقط: المسدد ${fmt.num(r.settled || 0)} — الباقي ${fmt.num(strictLeft)}\n`
+    + 'الفرق = تحصيل أو رصيد دائن للعميل دون رقم فاتورة، يُخصم من أقدم فواتيره.';
+  const main = near0(st.remaining) ? h('span', { class: 'badge ok' }, 'مسددة')
+    : st.remaining < 0 ? h('span', { class: 'badge warn' }, 'زيادة ' + fmt.num(-st.remaining))
+      : [N(st.remaining), st.paid > 0.005 ? h('span', { class: 'badge warn', style: { marginInlineStart: '6px' } }, 'جزئي') : null];
+  return h('span', { title: tip }, main, Math.abs(strictLeft - st.remaining) > 0.005 ? h('div', { class: 'help' }, 'بالرقم: ' + fmt.num(strictLeft)) : null);
+}
 
 // ---------------------------------------------------------------------
 // القائمة
@@ -38,7 +77,8 @@ export function renderSales(el) {
     out);
   [from, to, typeSel, stSel].forEach((x) => x.addEventListener('change', load));
   let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(draw, 200); });
-  let rows = [];
+  let rows = []; let status = null; let links = new Map();
+  const linkOf = (r) => (r.entry_id && !r.contract_id ? links.get(r.entry_id)?.[0] : null);
 
   async function load() {
     out.replaceChildren(h('div', { class: 'empty' }, 'جارٍ التحميل…'));
@@ -48,34 +88,44 @@ export function renderSales(el) {
     const { data, error } = await qq;
     if (error) { out.replaceChildren(h('div', { class: 'notice bad' }, error.message)); return; }
     rows = data;
+    const appr = rows.filter((r) => r.doc_type === 'invoice' && r.display_state === 'approved');
+    const [st, lk2] = await Promise.all([paidStatus(appr.map((r) => r.id)), linksByEntry(ids()).catch(() => new Map())]);
+    status = st; links = lk2;
     draw();
   }
   function draw() {
     const nq = q.value.trim().toLowerCase();
     const list = rows.filter((r) => (!stSel.value || r.display_state === stSel.value)
-      && (!nq || [r.invoice_no, r.party_name, r.project_code, r.project_name, r.contract_no].some((v) => String(v || '').toLowerCase().includes(nq))));
+      && (!nq || [r.invoice_no, r.party_name, r.project_code, r.project_name, r.contract_no, linkOf(r)?.contract?.contract_no].some((v) => String(v || '').toLowerCase().includes(nq))));
     const cnt = (s) => rows.filter((r) => r.display_state === s).length;
     const appr = rows.filter((r) => r.display_state === 'approved');
     const sgn = (r) => (r.doc_type === 'credit_note' ? -1 : 1);
-    const remaining = appr.filter((r) => r.doc_type === 'invoice').reduce((s, r) => s + Number(r.net_amount) - Number(r.settled || 0), 0);
+    const remaining = appr.filter((r) => r.doc_type === 'invoice').reduce((s, r) => {
+      const st = status?.get(r.id);
+      return s + (st ? Math.max(st.remaining, 0) : Number(r.net_amount) - Number(r.settled || 0));
+    }, 0);
     out.replaceChildren(
       ...(rows.length >= 2000 ? [h('div', { class: 'notice bad', style: { marginBottom: '10px' } }, 'الفترة فيها أكثر من 2,000 مستند: المعروض والمؤشرات لآخر 2,000 فقط — ضيّق الفترة')] : []),
       h('div', { class: 'kpis' },
         h('div', { class: 'kpi' }, h('small', {}, 'مسودات'), h('b', {}, String(cnt('draft') + cnt('rejected'))), h('span', {}, cnt('rejected') ? `منها ${cnt('rejected')} مرفوضة` : '')),
         h('div', { class: 'kpi' }, h('small', {}, 'بانتظار الاعتماد'), h('b', {}, String(cnt('submitted')))),
         h('div', { class: 'kpi' }, h('small', {}, 'صافي المعتمد في الفترة'), h('b', {}, fmt.num(appr.reduce((s, r) => s + sgn(r) * Number(r.net_amount), 0)))),
-        h('div', { class: 'kpi main' }, h('small', {}, 'الباقي على العملاء من فواتير الفترة'), h('b', {}, fmt.num(remaining)))),
+        h('div', { class: 'kpi main', title: status ? 'بالصافي مثل كشف الحساب: أي تحصيل دون رقم فاتورة يُخصم من أقدم فواتير العميل' : '' },
+          h('small', {}, 'الباقي على العملاء من فواتير الفترة'), h('b', {}, fmt.num(remaining)))),
       h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['الرقم', 'التاريخ', 'العميل', 'المشروع', 'المرجع', 'النوع', 'الصافي', 'المسدد', 'الباقي', 'الحالة'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.length ? list.map((r) => {
-          const left = r.doc_type === 'invoice' && r.display_state === 'approved' ? Number(r.net_amount) - Number(r.settled || 0) : null;
+          const isOpen = r.doc_type === 'invoice' && r.display_state === 'approved';
+          const st = isOpen ? status?.get(r.id) : null;
+          const ln = linkOf(r);
           return h('tr', { class: r.display_state === 'cancelled' ? 'cancelled' : '', onclick: () => salesEditor({ id: r.id, onDone: load }) },
             h('td', {}, h('b', { class: 'ltr' }, r.invoice_no), ids().length > 1 ? h('div', { class: 'help' }, state.companyName(r.company_id)) : null),
             h('td', {}, fmt.date(r.invoice_date)), h('td', {}, r.party_name), h('td', {}, r.project_code ? `${r.project_code} — ${r.project_name}` : ''),
-            h('td', {}, r.contract_no ? `${REF[r.contract_kind] || ''} ${r.contract_no}` : r.original_no ? `على فاتورة ${r.original_no}` : ''),
+            h('td', {}, r.contract_no ? `${REF[r.contract_kind] || ''} ${r.contract_no}` : ln ? h('span', { title: 'رُبطت بعد الاعتماد' }, linkText(ln), h('span', { class: 'help' }, ' (ربط)'))
+              : r.original_no ? `على فاتورة ${r.original_no}` : ''),
             h('td', {}, r.doc_type === 'credit_note' ? h('span', { class: 'badge warn' }, 'إشعار دائن') : BK[r.bill_kind]),
-            h('td', { class: 'num' }, h('b', {}, N(sgn(r) * r.net_amount))), h('td', { class: 'num' }, r.settled != null ? N(r.settled) : ''),
-            h('td', { class: 'num' }, left != null ? (Math.abs(left) < 0.005 ? h('span', { class: 'badge ok' }, 'مسددة') : N(left)) : ''),
+            h('td', { class: 'num' }, h('b', {}, N(sgn(r) * r.net_amount))), h('td', { class: 'num' }, isOpen ? N(st ? st.paid : r.settled) : ''),
+            h('td', { class: 'num' }, isOpen ? leftCell(r, st) : ''),
             h('td', {}, badge(r.display_state), r.display_state === 'rejected' && r.reject_reason ? h('div', { class: 'help' }, r.reject_reason) : null));
         }) : h('tr', {}, h('td', { colspan: 10, class: 'empty' }, rows.length ? 'لا توجد نتائج' : 'لا توجد فواتير في هذه الفترة')))))));
   }
@@ -221,7 +271,7 @@ export async function salesEditor(opts = {}) {
       h('tbody', {}, items.map(row)),
       h('tfoot', {}, h('tr', {}, h('td', { colspan: 3 }, kind === 'progress' && c?.kind !== 'po' ? 'قيمة الأعمال (قبل الاسترداد والمحتجز والضريبة)' : 'الإجمالي قبل الضريبة'),
         h('td', { class: 'num' }, totalCell), showAcc ? h('td') : null, h('td')))),
-    editable && (kind === 'progress' || kind === 'normal') ? h('button', { class: 'btn ghost', style: { marginTop: '6px' }, onclick: () => { items.push({ description: '', qty: 1, price: '', account_id: items[items.length - 1]?.account_id }); drawItems(); } }, '＋ سطر') : null);
+    editable && (kind === 'progress' || kind === 'normal') ? h('button', { class: 'btn ghost', style: { marginTop: '6px' }, onclick: () => { items.push({ description: '', qty: 1, price: '', account_id: items[items.length - 1]?.account_id }); drawItems(); } }, '＋ سطر') : '');
   }
 
   const payload = () => {
@@ -236,8 +286,24 @@ export async function salesEditor(opts = {}) {
     };
   };
 
+  // فاتورة مرسلة أو معتمدة: الحسبة من القيم المحفوظة والقيد الفعلي (المعاينة من الخادم للمسودات فقط — كانت تُظهر رسالة خطأ هنا)
+  async function showSaved() {
+    let lines = [];
+    try {
+      if (inv.entry_id) {
+        const { data } = await acc.from('v_lines').select('account_id, debit, credit, line_description, invoice_no, line_no').eq('entry_id', inv.entry_id).order('line_no');
+        lines = (data || []).map((l) => ({ account_id: l.account_id, debit: l.debit, credit: l.credit, description: l.line_description, invoice_no: l.invoice_no }));
+      } else if (inv.proposed_id) {
+        const { data } = await acc.from('proposed_entries').select('lines').eq('id', inv.proposed_id).maybeSingle();
+        lines = data?.lines || [];
+      }
+    } catch { /* للعرض فقط */ }
+    drawCalc({ work: inv.work_amount, recovery: inv.recovery_amount, retention: inv.retention_amount, vat_base: inv.vat_base, vat: inv.vat_amount, net: inv.net_amount, lines, over: 0 }, null);
+  }
+
   let pt;
   function refresh() {
+    if (inv && !editable) { showSaved(); return; }
     clearTimeout(pt);
     pt = setTimeout(async () => {
       const p = payload();
@@ -255,7 +321,7 @@ export async function salesEditor(opts = {}) {
     const sum = (k) => r.lines.reduce((x, l) => x + Number(l[k] || 0), 0);
     prev.replaceChildren(
       Number(r.over) > 0 ? h('div', { class: 'notice warn', style: { marginTop: '12px' } },
-        `⚠ هذه الفاتورة ستتجاوز قيمة أمر الشراء بمبلغ ${fmt.num(r.over)} — وسيُعلَّم الأمر «يحتاج إلى تعديل من العميل». عند وصول التعديل سجّله من صفحة العقود وأوامر الشراء.`) : null,
+        `⚠ هذه الفاتورة ستتجاوز قيمة أمر الشراء بمبلغ ${fmt.num(r.over)} — وسيُعلَّم الأمر «يحتاج إلى تعديل من العميل». عند وصول التعديل سجّله من صفحة العقود وأوامر الشراء.`) : '',
       h('div', { class: 'kpis', style: { marginTop: '12px' } },
         h('div', { class: 'kpi' }, h('small', {}, c && kindSel.value === 'progress' && c.kind !== 'po' ? 'قيمة الأعمال' : 'قبل الضريبة'), h('b', {}, fmt.num(r.work))),
         Number(r.recovery) || Number(r.retention) ? h('div', { class: 'kpi' }, h('small', {}, 'استرداد الدفعة / المحتجز'), h('b', {}, `${fmt.num(r.recovery)} / ${fmt.num(r.retention)}`)) : null,
@@ -270,13 +336,14 @@ export async function salesEditor(opts = {}) {
   }
 
   // الشكل
+  const payBox = h('span', { class: 'help' }, inv?.settled != null ? `المسدد ${fmt.num(inv.settled)} — الباقي ${fmt.num(Number(inv.net_amount) - Number(inv.settled))}` : '');
   fields.kind = F('نوع الفاتورة', kindSel);
   fields.rec = F('استرداد الدفعة المقدمة', rec, { help: 'فارغ = حسب نسبة العقد' });
   fields.ret = F('المحتجز', ret, { help: 'فارغ = حسب نسبة العقد' });
   const status = inv ? h('div', { class: 'toolbar', style: { marginBottom: '10px' } }, badge(st),
     inv.entry_ref ? h('a', { href: 'javascript:void 0', onclick: () => openEntry(inv.entry_id, { onChange: () => { m.close(); done(); } }) }, 'القيد ' + inv.entry_ref) : null,
     inv.state === 'rejected' && inv.reject_reason ? h('span', { class: 'notice bad', style: { margin: 0, padding: '4px 10px' } }, 'سبب الرفض: ' + inv.reject_reason) : null,
-    inv.settled != null ? h('span', { class: 'help' }, `المسدد ${fmt.num(inv.settled)} — الباقي ${fmt.num(Number(inv.net_amount) - Number(inv.settled))}`) : null) : null;
+    payBox) : null;
   m.body.append(status || '',
     h('div', { class: 'form-grid' },
       F('الشركة', coSel, { req: true }),
@@ -297,6 +364,30 @@ export async function salesEditor(opts = {}) {
   await loadCompany();
   if (credit && !inv && opts.original_id) applyOriginal();
   if (inv) refresh(); else setTimeout(() => (credit ? origSel : no).focus(), 0);
+
+  // بعد الاعتماد: حالة السداد بالصافي، والربط بأمر شراء (ملاحظة 17)، وتسجيل تحصيل (ملاحظة 18)
+  const approvedInv = inv?.display_state === 'approved' && !credit && inv.entry_id;
+  let pay = null; let myLinks = [];
+  if (approvedInv) {
+    const [st, lm] = await Promise.all([paidStatus([inv.id]), linksByEntry([inv.company_id]).catch(() => new Map())]);
+    pay = st?.get(inv.id) || null;
+    myLinks = lm.get(inv.entry_id) || [];
+    const strictLeft = Number(inv.net_amount) - Number(inv.settled || 0);
+    payBox.replaceChildren(pay
+      ? `المسدد ${fmt.num(pay.paid)} — الباقي ${fmt.num(pay.remaining)}` + (Math.abs(strictLeft - pay.remaining) > 0.005 ? ` (بالرقم فقط: الباقي ${fmt.num(strictLeft)})` : '')
+      : payBox.textContent);
+    payBox.title = 'بالصافي مثل كشف الحساب: أي تحصيل أو رصيد للعميل دون رقم فاتورة يُخصم من أقدم فواتيره';
+    if (myLinks.length) {
+      status.append(...myLinks.map((k) => h('span', { class: 'badge', title: 'رُبطت بعد الاعتماد — تُحتسب على ' + (REF[k.contract?.kind] || 'العقد') + ' في تقرير العقود' },
+        'مربوطة بـ ' + linkText(k),
+        state.can('accounting', 2) ? h('button', { class: 'btn ghost', style: { marginInlineStart: '6px', padding: '0 6px' }, onclick: async () => {
+          const reason = await askReason('فك ربط الفاتورة ' + inv.invoice_no, { ok: 'فك الربط', note: 'القيد نفسه لن يتأثر — تخرج الفاتورة فقط من حسابات ' + (REF[k.contract?.kind] || 'العقد') });
+          if (!reason) return;
+          try { await rpc('unlink_contract_invoice', { p_id: k.id, p_reason: reason }, 'accounting'); toast('فُك الربط', 'ok'); m.close(); done(); salesEditor({ id: inv.id, onDone: opts.onDone }); } catch (e) { toast(e.message, 'bad'); }
+        } }, '×') : null)));
+    }
+  }
+  const reopen = () => { m.close(); done(); salesEditor({ id: inv.id, onDone: opts.onDone }); };
 
   // الأزرار
   const run = async (fn, ok) => { err.style.display = 'none'; try { const r = await fn(); if (ok) toast(ok, 'ok'); return r ?? true; } catch (e) { err.textContent = e.message; err.style.display = ''; return null; } };
@@ -323,8 +414,154 @@ export async function salesEditor(opts = {}) {
     } }, 'اعتماد'));
   }
   if (inv?.display_state === 'approved' && !credit && state.can('accounting', 2)) {
+    const left = pay ? pay.remaining : Number(inv.net_amount) - Number(inv.settled || 0);
+    if (approvedInv && left > 0.005) btns.push(h('button', { class: 'btn primary', onclick: () => collectDialog({ inv, lk, left, onDone: reopen }) }, 'تسجيل تحصيل'));
+    if (approvedInv && !inv.contract_id && !myLinks.length) btns.push(h('button', { class: 'btn', onclick: () => linkDialog({ inv, contracts, onDone: reopen }) }, 'ربط بأمر شراء'));
     btns.push(h('button', { class: 'btn', onclick: () => { m.close(); salesEditor({ doc_type: 'credit_note', company_id: inv.company_id, original_id: inv.id, onDone: opts.onDone }); } }, 'إشعار دائن على الفاتورة'));
   }
   btns.push(h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
   m.foot.append(...btns);
+}
+
+// ---------------------------------------------------------------------
+// ربط فاتورة معتمدة بأمر شراء/عقد للعميل (ملاحظة 17) — قد يصل أمر الشراء بعد الفاتورة
+//   يضيف سطرًا في contract_links فقط (الربط نفسه الموجود في شاشة العقود). لا يتغير القيد ولا حساب العميل، ويمكن فك الربط.
+// ---------------------------------------------------------------------
+async function linkDialog({ inv, contracts, onDone }) {
+  const list = contracts.filter((c) => c.status === 'active' && c.party_id === inv.party_id && c.party_account_id === inv.party_account_id)
+    .sort((a, b) => (a.kind === 'po' ? 0 : 1) - (b.kind === 'po' ? 0 : 1) || String(a.contract_no).localeCompare(String(b.contract_no)));
+  const m = modal({ title: 'ربط الفاتورة ' + inv.invoice_no + ' بأمر شراء', size: 'narrow' });
+  if (!list.length) {
+    m.body.append(h('p', { class: 'notice warn' }, 'لا يوجد أمر شراء أو عقد ساري للعميل نفسه وعلى حساب العميل نفسه. سجّل أمر الشراء أولًا من صفحة «العقود وأوامر الشراء» ثم عُد لربط الفاتورة.'));
+    m.foot.append(h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
+    return;
+  }
+  let cs = new Map();
+  try { cs = new Map(((await rpc('contract_status', { p_companies: [inv.company_id] }, 'accounting')) || []).map((x) => [x.contract_id, x])); } catch { /* المتبقي للعرض فقط */ }
+  const sel = h('select', { class: 'input' }, list.map((c) => h('option', { value: c.id }, `${REF[c.kind]} ${c.contract_no}${c.title ? ' — ' + c.title : ''}`)));
+  const notes = h('input', { class: 'input', placeholder: 'اختياري' });
+  const info = h('div');
+  const err = h('p', { class: 'notice bad', style: { display: 'none', marginTop: '10px' } });
+  const W = Number(inv.work_amount) || 0;
+  const showInfo = () => {
+    const s = cs.get(sel.value);
+    if (!s) { info.replaceChildren(); return; }
+    const after = Number(s.work_done) + W; const over = after - Number(s.current_value);
+    info.replaceChildren(h('div', { class: 'help', style: { marginTop: '6px' } },
+      `قيمة ${REF[s.kind] || 'العقد'} ${fmt.num(s.current_value)} — المنفّذ قبل الربط ${fmt.num(s.work_done)} — بعد الربط ${fmt.num(after)}`),
+    over > 0.005 ? h('div', { class: 'notice warn', style: { marginTop: '6px' } }, `⚠ ستتجاوز الفاتورة قيمة ${REF[s.kind] || 'العقد'} بمبلغ ${fmt.num(over)}`) : null);
+  };
+  sel.addEventListener('change', showInfo);
+  m.body.append(
+    h('p', { class: 'notice', style: { marginBottom: '12px' } }, 'الربط يحتسب الفاتورة على أمر الشراء في تقرير العقود (المنفّذ والمتبقي منه). لا يتغير القيد ولا حساب العميل، ويمكن فك الربط لاحقًا.'),
+    h('div', { class: 'field' }, h('label', {}, 'أمر الشراء / العقد', h('span', { class: 'req' }, '*')), sel, info),
+    h('div', { class: 'help', style: { margin: '10px 0' } }, `الفاتورة: قبل الضريبة ${fmt.num(inv.work_amount)} — الضريبة ${fmt.num(inv.vat_amount)} — الصافي ${fmt.num(inv.net_amount)}`),
+    h('div', { class: 'field' }, h('label', {}, 'ملاحظات'), notes), err);
+  showInfo();
+  const go = h('button', { class: 'btn primary', onclick: async () => {
+    err.style.display = 'none'; go.disabled = true;
+    try {
+      await rpc('link_contract_invoice', { p_contract: sel.value, p_entry: inv.entry_id, p_invoice_no: inv.invoice_no, p_work: W, p_vat: Number(inv.vat_amount) || 0,
+        p_retention: Number(inv.retention_amount) || 0, p_recovery: Number(inv.recovery_amount) || 0,
+        p_notes: notes.value.trim() || 'ربط من شاشة فواتير المبيعات', p_kind: 'progress' }, 'accounting');
+      toast('رُبطت الفاتورة بـ ' + sel.selectedOptions[0].textContent, 'ok');
+      m.close(); onDone?.();
+    } catch (e) { err.textContent = e.message; err.style.display = ''; } finally { go.disabled = false; }
+  } }, 'ربط');
+  m.foot.append(go, h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
+}
+
+// ---------------------------------------------------------------------
+// تسجيل تحصيل على فاتورة (ملاحظة 18): قيد جديد — مدين البنك/الصندوق، دائن حساب العميل برقم الفاتورة
+//   قبل الحفظ: تنبيه إذا وُجد تحصيل بالمبلغ نفسه للعميل نفسه قريب من التاريخ، أو تحصيلات سابقة على الفاتورة نفسها
+// ---------------------------------------------------------------------
+async function collectDialog({ inv, lk, left, onDone }) {
+  const m = modal({ title: 'تسجيل تحصيل — فاتورة ' + inv.invoice_no });
+  const cash = lk.postable.filter((a) => a.row.is_cash_account);
+  const partyAcc = lk.byId('accounts', inv.party_account_id)?.row;
+  const date = h('input', { class: 'input', type: 'date', value: today() });
+  const amount = h('input', { class: 'input num', inputmode: 'decimal', dir: 'ltr', value: String(Math.round(left * 100) / 100) });
+  const accP = picker({ options: cash, listKey: 'si-cash-' + inv.company_id, value: null, placeholder: 'البنك أو الصندوق', meta: lk.balText, onOpen: lk.loadBalances });
+  const desc = h('input', { class: 'input', value: `تحصيل فاتورة ${inv.invoice_no} — ${inv.party_name}` });
+  const pageSel = h('select', { class: 'input' });
+  const warnBox = h('div');
+  const confirmChk = h('input', { type: 'checkbox' });
+  const confirmRow = h('label', { class: 'check', style: { display: 'none', marginTop: '8px' } }, confirmChk, 'راجعتُ — هذا تحصيل جديد غير مسجّل من قبل');
+  const err = h('p', { class: 'notice bad', style: { display: 'none', marginTop: '10px' } });
+  const F = (label, input, req) => h('div', { class: 'field' }, h('label', {}, label, req ? h('span', { class: 'req' }, '*') : ''), input);
+  const amt = () => Math.round((Number(String(amount.value).replace(/,/g, '')) || 0) * 100) / 100;
+
+  // الصفحة: صفحة جديدة (الافتراضي) أو آخر صفحة في سنة التاريخ
+  let pages = [];
+  const fillPages = async () => {
+    const yr = Number(String(date.value).slice(0, 4)) || new Date().getFullYear();
+    const { data } = await acc.from('batches').select('id, batch_no, fiscal_year').eq('company_id', inv.company_id).eq('fiscal_year', yr).order('batch_no', { ascending: false }).limit(1);
+    pages = data || [];
+    const keep = pageSel.value;
+    pageSel.replaceChildren(h('option', { value: '' }, 'صفحة قيود جديدة'),
+      ...pages.map((b) => h('option', { value: b.id, selected: b.id === keep }, `إضافة لآخر صفحة (صفحة ${b.batch_no} — ${b.fiscal_year})`)));
+  };
+
+  // تنبيه التكرار
+  let warnings = [];
+  let wt = null;
+  const checkDup = () => { clearTimeout(wt); wt = setTimeout(runDup, 250); };
+  async function runDup() {
+    const a = amt(); const d = date.value;
+    if (!d) return;
+    const from = new Date(d); from.setDate(from.getDate() - 45);
+    const lo = [inv.invoice_date, from.toISOString().slice(0, 10)].sort()[0];
+    const { data } = await acc.from('v_lines').select('entry_id, fiscal_year, entry_no, entry_date, credit, invoice_no, entry_description')
+      .eq('company_id', inv.company_id).eq('party_id', inv.party_id).eq('account_id', inv.party_account_id).eq('entry_status', 'active')
+      .gt('credit', 0).gte('entry_date', lo).order('entry_date', { ascending: false }).limit(500);
+    const k = invKey(inv.invoice_no);
+    const days = (x) => Math.abs((new Date(x) - new Date(d)) / 86400000);
+    const rows = (data || []).filter((l) => l.entry_id !== inv.entry_id);
+    const same = rows.filter((l) => a > 0 && Math.abs(Number(l.credit) - a) < 0.005 && days(l.entry_date) <= 45);
+    const onInv = rows.filter((l) => invKey(l.invoice_no) === k && !same.includes(l));
+    const ref = (l) => `القيد ${l.fiscal_year}-${l.entry_no} بتاريخ ${fmt.date(l.entry_date)} بمبلغ ${fmt.num(l.credit)}${l.invoice_no ? ' (فاتورة ' + l.invoice_no + ')' : ' (دون رقم فاتورة)'}`;
+    warnings = [...same.map((l) => 'يوجد تحصيل بالمبلغ نفسه للعميل نفسه: ' + ref(l)), ...onInv.map((l) => 'تحصيل سابق على الفاتورة نفسها: ' + ref(l))];
+    warnBox.replaceChildren(warnings.length ? h('div', { class: 'notice warn', style: { marginTop: '10px' } },
+      h('b', {}, 'تأكد أن هذا التحصيل غير مسجّل من قبل:'), h('ul', { style: { margin: '6px 0 0', paddingInlineStart: '20px' } }, warnings.map((w) => h('li', {}, w)))) : '');
+    confirmRow.style.display = warnings.length ? '' : 'none';
+    if (!warnings.length) confirmChk.checked = false;
+  }
+  [amount, date].forEach((x) => x.addEventListener('input', checkDup));
+  date.addEventListener('change', () => { fillPages(); checkDup(); });
+
+  m.body.append(
+    h('div', { class: 'help', style: { marginBottom: '10px' } }, `${inv.party_name} — الفاتورة ${fmt.num(inv.net_amount)} — الباقي ${fmt.num(left)}`),
+    h('div', { class: 'form-grid' }, F('التاريخ', date, true), F('المبلغ', amount, true), F('حساب التحصيل', accP.el, true), F('يُسجَّل في', pageSel),
+      h('div', { class: 'field wide' }, h('label', {}, 'البيان', h('span', { class: 'req' }, '*')), desc)),
+    h('p', { class: 'help', style: { marginTop: '8px' } }, `القيد: مدين البنك/الصندوق — دائن ${partyAcc ? partyAcc.code + ' ' + partyAcc.name : 'حساب العميل'} للعميل برقم الفاتورة ${inv.invoice_no}.`),
+    warnBox, confirmRow, err);
+  await fillPages(); runDup();
+
+  const save = h('button', { class: 'btn primary', onclick: async () => {
+    err.style.display = 'none';
+    const a = amt();
+    const fail = (t) => { err.textContent = t; err.style.display = ''; };
+    if (!date.value) return fail('التاريخ مطلوب');
+    if (!(a > 0)) return fail('المبلغ مطلوب');
+    if (!accP.id) return fail('اختر البنك أو الصندوق');
+    if (!desc.value.trim()) return fail('البيان مطلوب');
+    await runDup();
+    if (warnings.length && !confirmChk.checked) return fail('يوجد تحصيل مشابه مسجّل من قبل — راجع التنبيه وعلّم «راجعتُ» إذا كان هذا تحصيلًا جديدًا فعلًا');
+    const cashRow = lk.byId('accounts', accP.id)?.row;
+    const ref = { invoice_no: inv.invoice_no, invoice_date: inv.invoice_date };
+    const entry = { entry_date: date.value, description: desc.value.trim(), entry_type: 'regular', lines: [
+      { account_id: accP.id, debit: a, credit: 0, ...ref, party_id: cashRow?.party_rule === 'forbidden' ? null : inv.party_id },
+      { account_id: inv.party_account_id, debit: 0, credit: a, ...ref, party_id: inv.party_id,
+        project_id: inv.project_id && partyAcc?.project_rule !== 'forbidden' ? inv.project_id : null },
+    ] };
+    save.disabled = true;
+    try {
+      const r = pageSel.value
+        ? await rpc('post_batch_append', { p_batch: pageSel.value, p_entries: [entry] }, 'accounting')
+        : await rpc('post_batch', { p_company: inv.company_id, p_entries: [entry] }, 'accounting');
+      toast(`سُجّل التحصيل: القيد ${r.fiscal_year || String(date.value).slice(0, 4)}-${r.entries[0].entry_no} في صفحة ${r.batch_no}`, 'ok');
+      m.close(); onDone?.();
+    } catch (e) { fail(e.message); } finally { save.disabled = false; }
+  } }, 'تسجيل التحصيل');
+  m.foot.append(save, h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
 }

@@ -980,3 +980,12 @@ td.ok { color: var(--ok); }
 .ex-hist { margin: 8px 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }
 .ex-hist ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--ink-2); }
 @media (max-width: 720px) { .ex-extra-row { grid-template-columns: 1fr 80px; } .ex-two-print, .ex-rep-who { grid-template-columns: 1fr; } }
+
+/* 0.17: تنبيه تكرار أرقام الفواتير أثناء الإدخال */
+.inv-issues { margin-bottom: 10px; }
+.inv-issues-head { line-height: 1.6; }
+.inv-issues ul { margin: 6px 0 0; padding-inline-start: 20px; display: grid; gap: 3px; max-height: 190px; overflow: auto; }
+.inv-issues li.error { color: var(--bad); }
+.inv-issues li.warn { color: var(--warn); }
+.inv-issues a { color: inherit; font-weight: 700; text-decoration: underline; }
+.inv-st { font-size: calc(15px * var(--fs, 1)); }

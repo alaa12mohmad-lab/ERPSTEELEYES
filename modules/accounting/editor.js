@@ -3,6 +3,7 @@
 import { rpc } from '../../shared/sb.js';
 import { h, fmt, store, modal, icon, toast } from '../../shared/ui.js';
 import { picker, ENTRY_TYPES, TAX_CATEGORIES, today, parseAcc, rememberPartyAccount } from './lookups.js';
+import { invKey } from '../../shared/invkey.js';
 
 export const num = (v) => { const n = Number(String(v ?? '').replace(/,/g, '').trim()); return isFinite(n) ? n : 0; };
 export const round2 = (n) => Math.round(n * 100) / 100;
@@ -83,6 +84,11 @@ export function createEditor(opts) {
   const noticeBox = h('div');
   const ctrls = new Map();        // السطر ← عناصر التحكم (لتحديثها بدون إعادة رسم)
   const checkTimers = new Map();  // قيد ← مؤقت فحص الفواتير
+  const checkSeq = new WeakMap(); // قيد ← رقم آخر فحص (لتجاهل الردود القديمة)
+  const srvIssues = new WeakMap(); // قيد ← نتائج check_invoices [{ line, level, message }]
+  let refHits = new Map();         // مفتاح الفاتورة ← قيود محفوظة بنفس الرقم (check_invoice_refs)
+  let refTimer = null;
+  const issueBar = h('div');
   const rate = lk.vatRate || 0.15;
   let table = null;
   const changed = () => { refreshCols(); opts.onChange?.(entries); };
@@ -138,20 +144,137 @@ export function createEditor(opts) {
   }
   const manual = (l, k) => { if (l._auto) l._auto[k] = false; };
 
-  // فحص أرقام الفواتير في الخادم (تنبيه قبل الحفظ)
+  // ===== تنبيه تكرار أرقام الفواتير أثناء الإدخال (تنبيه فقط — لا يمنع الحفظ) =====
+  // سطر الفاتورة = مصروف/إيراد/ضريبة/أصل ثابت، أو حساب عملاء/موردين عليه طرف — في جهته الطبيعية (لا مرتجع ولا سداد)
+  const invLine = (l) => {
+    const a = accRow(l.account_id);
+    if (!a || !invKey(l.invoice_no)) return false;
+    const kind = ['expense', 'revenue'].includes(a.account_type) || (a.vat_role || 'none') !== 'none'
+      || (a.account_type === 'asset' && a.cashflow_class === 'investing')
+      || (!!a.party_kind && ['asset', 'liability'].includes(a.account_type) && !!l.party_id);
+    if (!kind) return false;
+    return ['asset', 'expense'].includes(a.account_type) ? num(l.debit) > 0 : num(l.credit) > 0;
+  };
+  const entryParties = (e) => new Set(e.lines.map((l) => l.party_id).filter(Boolean));
+  const entryLabel = (e) => (single ? 'القيد' : 'القيد ' + (entries.indexOf(e) + 1));
+  const RANK = { info: 0, warn: 1, error: 2 };
+
+  // 1) فحص الطرف (check_invoices كما هو): نفس الفاتورة لنفس الطرف، أو سداد أكبر من المتبقي
   function scheduleCheck(e) {
     clearTimeout(checkTimers.get(e));
+    paintIssues();
+    scheduleRefs();
     checkTimers.set(e, setTimeout(async () => {
-      const relevant = e.lines.some((l) => l.party_id && (l.invoice_no || '').trim());
-      e.lines.forEach((l) => ctrls.get(l)?.setInvStatus(null));
-      if (!relevant) return;
+      const seq = (checkSeq.get(e) || 0) + 1; checkSeq.set(e, seq);
+      const snap = [...e.lines];
+      const relevant = snap.some((l) => l.party_id && (l.invoice_no || '').trim());
+      if (!relevant) { srvIssues.delete(e); paintIssues(); return; }
       try {
         const res = await rpc('check_invoices', { p_company: company, p_entry_date: e.entry_date || today(), p_exclude: excludeEntry,
-          p_lines: e.lines.map((l) => ({ account_id: l.account_id, party_id: l.party_id, debit: num(l.debit), credit: num(l.credit),
+          p_lines: snap.map((l) => ({ account_id: l.account_id, party_id: l.party_id, debit: num(l.debit), credit: num(l.credit),
             invoice_no: (l.invoice_no || '').trim() || null, invoice_date: l.invoice_date || null })) }, 'accounting');
-        (res || []).forEach((r) => ctrls.get(e.lines[r.line_index - 1])?.setInvStatus(r));
+        if (checkSeq.get(e) !== seq) return;
+        srvIssues.set(e, (res || []).map((r) => ({ line: snap[r.line_index - 1], level: r.level, message: r.message })).filter((r) => r.line));
+        paintIssues();
       } catch { /* التنبيه اختياري — الحفظ يفحص في كل الأحوال */ }
     }, 450));
+  }
+
+  // 2) رقم الفاتورة مسجّل من قبل في أي قيد فاتورة (حتى دون طرف: مشتريات البطاقة والصندوق) — طلب واحد للصفحة كلها
+  function scheduleRefs() {
+    clearTimeout(refTimer);
+    refTimer = setTimeout(runRefs, 500);
+  }
+  async function runRefs() {
+    const want = new Map();
+    for (const e of entries) for (const l of e.lines) {
+      if (!invLine(l)) continue;
+      const k = invKey(l.invoice_no);
+      if (!refHits.has(k) && !want.has(k)) want.set(k, l.invoice_no.trim());
+    }
+    if (!want.size) return;
+    const keys = [...want.keys()].slice(0, 200); const cache = refHits;
+    try {
+      const res = await rpc('check_invoice_refs', { p_company: company, p_nos: keys.map((k) => want.get(k)), p_exclude: excludeEntry }, 'accounting');
+      if (cache !== refHits) return;   // مُسحت الصفحة أو أُعيد تحميلها
+      keys.forEach((k) => cache.set(k, []));
+      for (const r of res || []) { const k = invKey(r.invoice_no); if (k) cache.get(k)?.push(r); }
+      paintIssues();
+    } catch { /* الدالة غير موجودة (لم يُطبَّق التحديث 041) أو مشكلة اتصال — التنبيه اختياري */ }
+  }
+
+  // 3) الرقم نفسه في قيدين داخل الصفحة نفسها (قبل الحفظ)
+  function pageDupes() {
+    const byKey = new Map();
+    for (const e of entries) {
+      const parties = entryParties(e); const done = new Set();
+      for (const l of e.lines) {
+        if (!invLine(l)) continue;
+        const k = invKey(l.invoice_no);
+        if (done.has(k)) continue; done.add(k);
+        if (!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k).push({ e, line: l, parties });
+      }
+    }
+    const out = [];
+    for (const list of byKey.values()) {
+      if (list.length < 2) continue;
+      for (const a of list) {
+        let level = null; const with_ = [];
+        for (const b of list) {
+          if (a === b) continue;
+          const both = a.parties.size && b.parties.size;
+          const same = both && [...a.parties].some((x) => b.parties.has(x));
+          if (both && !same) continue;   // موردان مختلفان بالرقم نفسه — أمر طبيعي
+          level = same || level === 'error' ? 'error' : 'warn';
+          with_.push(entries.indexOf(b.e) + 1);
+        }
+        if (level) out.push({ e: a.e, line: a.line, level, message: `رقم الفاتورة ${a.line.invoice_no.trim()} مكرر في الصفحة نفسها مع القيد ${with_.join('، ')}` });
+      }
+    }
+    return out;
+  }
+
+  function collectIssues() {
+    const all = [];
+    for (const e of entries) {
+      const srv = (srvIssues.get(e) || []).filter((r) => e.lines.includes(r.line));
+      srv.forEach((r) => all.push({ ...r, e }));
+      const flagged = new Set(srv.filter((r) => r.level !== 'info').map((r) => invKey(r.line.invoice_no)));
+      const parties = entryParties(e); const done = new Set();
+      for (const l of e.lines) {
+        if (!invLine(l)) continue;
+        const k = invKey(l.invoice_no);
+        if (done.has(k) || flagged.has(k)) continue; done.add(k);
+        const hits = (refHits.get(k) || []).filter((x) => !(parties.size && x.party_ids?.length && !x.party_ids.some((p) => parties.has(p))));
+        if (!hits.length) continue;
+        all.push({ e, line: l, level: 'warn', message: `رقم الفاتورة ${l.invoice_no.trim()} مسجّل من قبل: ` + hits.map((x) =>
+          `القيد ${x.entry_ref} بتاريخ ${fmt.date(x.entry_date)} بمبلغ ${fmt.num(x.amount)}${x.party_name ? ' — ' + x.party_name : ''}`).join(' • ') });
+      }
+    }
+    all.push(...pageDupes());
+    return all;
+  }
+
+  function paintIssues() {
+    const all = collectIssues();
+    const per = new Map();
+    for (const r of all) { if (!per.has(r.line)) per.set(r.line, []); per.get(r.line).push(r); }
+    for (const e of entries) for (const l of e.lines) ctrls.get(l)?.setInvStatus(per.get(l) || null);
+    const seen = new Set();
+    const bad = all.filter((r) => r.level !== 'info').filter((r) => { const k = entries.indexOf(r.e) + '|' + r.message; if (seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b) => RANK[b.level] - RANK[a.level] || entries.indexOf(a.e) - entries.indexOf(b.e));
+    if (!bad.length) { issueBar.replaceChildren(); return; }
+    const errors = bad.some((r) => r.level === 'error');
+    const MAX = 12;
+    issueBar.replaceChildren(h('div', { class: 'notice inv-issues ' + (errors ? 'bad' : 'warn') },
+      h('div', { class: 'inv-issues-head' }, h('b', {}, `تنبيه أرقام الفواتير (${bad.length})`),
+        h('span', {}, errors ? ' — الأحمر سيُرفض عند الحفظ (الفاتورة نفسها للطرف نفسه). اضغط على التنبيه للانتقال إلى السطر.' : ' — التنبيه لا يمنع الحفظ؛ راجِع قبل الحفظ. اضغط على التنبيه للانتقال إلى السطر.')),
+      h('ul', {}, bad.slice(0, MAX).map((r) => {
+        const ei = entries.indexOf(r.e); const li = r.e.lines.indexOf(r.line);
+        return h('li', { class: r.level }, h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); focusCell({ e: ei, l: li, f: 'inv' }); } },
+          `${entryLabel(r.e)}، السطر ${li + 1}:`), ' ', r.message);
+      }), bad.length > MAX ? h('li', {}, `و${bad.length - MAX} تنبيهات أخرى`) : null)));
   }
 
   function draw(notice, focus) {
@@ -193,17 +316,18 @@ export function createEditor(opts) {
     refreshCols();
 
     noticeBox.replaceChildren(notice ? h('div', { class: 'notice warn', style: { marginBottom: '10px' } }, notice) : '');
-    el.replaceChildren(noticeBox,
+    el.replaceChildren(noticeBox, issueBar,
       h('div', { class: 'card' },
         h('div', { class: 'table-wrap je-wrap' }, table),
         h('div', { class: 'toolbar', style: { borderTop: '1px solid var(--line)', borderBottom: 0 } },
           h('button', { class: 'btn', onclick: () => { const e = entries[entries.length - 1]; e.lines.push(emptyLine()); redraw({ e: entries.length - 1, l: e.lines.length - 1, f: 'account' }); } }, '+ سطر'),
           single ? '' : h('button', { class: 'btn', onclick: addEntry }, '+ قيد جديد'),
-          h('span', { class: 'help' }, single ? 'Enter: الخانة التالية • في آخر السطر: سطر جديد' : 'Enter: الخانة التالية • في آخر السطر: سطر جديد • Ctrl+Enter: قيد جديد'),
+          h('span', { class: 'help' }, (single ? 'Enter: الخانة التالية • في آخر السطر: سطر جديد' : 'Enter: الخانة التالية • في آخر السطر: سطر جديد • Ctrl+Enter: قيد جديد') + ' • الأسهم: التنقل بين الخانات • Alt+↓: فتح القائمة'),
           h('div', { class: 'grow' }),
           h('button', { class: 'btn', title: 'اختيار الأعمدة الظاهرة', onclick: () => chooseColumns(refreshCols) }, icon('columns'), 'الأعمدة'),
           ...(opts.footExtras ? opts.footExtras() : []))));
-    entries.forEach((e) => { if (e.lines.some((l) => l.party_id && l.invoice_no)) scheduleCheck(e); });
+    paintIssues();
+    entries.forEach((e) => { if (e.lines.some((l) => (l.invoice_no || '').trim())) scheduleCheck(e); });
     if (focus) focusCell(focus);
   }
 
@@ -234,7 +358,7 @@ export function createEditor(opts) {
   function lineCells(e, ei, l, li) {
     // خانة الحساب تقبل الحساب أو اسم المورد/العميل (فتختار حسابه وتسجّل الطرف)
     const accValue = () => (l.party_id && lk.isPartyAccount(l.account_id) ? lk.ensureCombo(l.party_id, l.account_id) : l.account_id);
-    const accP = picker({ options: lk.accountOptions, listKey: 'accx-' + company, value: accValue(), placeholder: 'الحساب أو المورد/العميل', cls: 'acc', meta: lk.balText, onOpen: lk.loadBalances,
+    const accP = picker({ options: lk.accountOptions, listKey: 'accx-' + company, value: accValue(), placeholder: 'الحساب أو المورد/العميل', cls: 'acc', gridNav: true, meta: lk.balText, onOpen: lk.loadBalances,
       onSpecial: async (_, typed) => {
         const o = await quickAddParty(lk, { name: '' });
         if (!o) return;
@@ -245,7 +369,7 @@ export function createEditor(opts) {
     accP.el.dataset.f = 'account';
     const dr = h('input', { class: 'input cell-input num', inputmode: 'decimal', value: l.debit, 'data-f': 'debit' });
     const cr = h('input', { class: 'input cell-input num', inputmode: 'decimal', value: l.credit, 'data-f': 'credit' });
-    const partyP = picker({ options: lk.partyLists.party, listKey: 'party+', value: l.party_id || l.employee_id, placeholder: 'الطرف', meta: lk.balText, onOpen: lk.loadBalances,
+    const partyP = picker({ options: lk.partyLists.party, listKey: 'party+', value: l.party_id || l.employee_id, placeholder: 'الطرف', gridNav: true, meta: lk.balText, onOpen: lk.loadBalances,
       onSpecial: async () => {
         const kind = accRow(l.account_id)?.party_kind === 'customer' || accRow(l.account_id)?.vat_role === 'output' ? 'customer' : 'supplier';
         const o = await quickAddParty(lk, { kind });
@@ -260,10 +384,10 @@ export function createEditor(opts) {
     const base = h('input', { class: 'input cell-input num', inputmode: 'decimal', value: l.tax_base || '', placeholder: 'المبلغ الخاضع', 'data-f': 'base', title: 'المبلغ الخاضع للضريبة (قبل الضريبة)' });
     const cat = h('select', { class: 'input cell-input', 'data-f': 'cat', title: 'الفئة الضريبية للإقرار' },
       h('option', { value: '' }, '—'), Object.entries(TAX_CATEGORIES).filter(([k]) => k !== 'standard').map(([k, v]) => h('option', { value: k, selected: l.tax_category === k }, v)));
-    const projP = picker({ options: lk.projects, listKey: 'proj-' + company, value: l.project_id, placeholder: 'المشروع' }); projP.el.dataset.f = 'project';
-    const ccP = picker({ options: lk.costCenters, listKey: 'cc-' + company, value: l.cost_center_id, placeholder: 'المركز' }); ccP.el.dataset.f = 'cc';
-    const eqP = picker({ options: lk.equipment, listKey: 'eq-' + company, value: l.equipment_id, placeholder: 'المعدة' }); eqP.el.dataset.f = 'equipment';
-    const itemP = picker({ options: lk.items || [], listKey: 'item', value: l.item_id, placeholder: 'البند' }); itemP.el.dataset.f = 'item';
+    const projP = picker({ options: lk.projects, listKey: 'proj-' + company, value: l.project_id, placeholder: 'المشروع', gridNav: true }); projP.el.dataset.f = 'project';
+    const ccP = picker({ options: lk.costCenters, listKey: 'cc-' + company, value: l.cost_center_id, placeholder: 'المركز', gridNav: true }); ccP.el.dataset.f = 'cc';
+    const eqP = picker({ options: lk.equipment, listKey: 'eq-' + company, value: l.equipment_id, placeholder: 'المعدة', gridNav: true }); eqP.el.dataset.f = 'equipment';
+    const itemP = picker({ options: lk.items || [], listKey: 'item', value: l.item_id, placeholder: 'البند', gridNav: true }); itemP.el.dataset.f = 'item';
     itemP.el.title = 'نوع المصروف من التصنيفات (غيار زيت، كفرات، غسيل…) — للتحليل في المشاريع والمعدات';
     const note = h('input', { class: 'input cell-input', value: l.description || '', 'data-f': 'note' });
 
@@ -284,12 +408,16 @@ export function createEditor(opts) {
       [invNo, invDate].forEach((x) => x.classList.toggle('req', t));
       partyP.el.classList.toggle('req', t || accRow(l.account_id)?.party_rule === 'required');
     };
-    const setInvStatus = (r) => {
+    // list: كل التنبيهات على السطر — يظهر الأشد (✗ خطأ، ! تنبيه، ✓ سليم) والرسائل كلها في التلميح
+    const setInvStatus = (list) => {
+      const r = list?.length ? list.reduce((a, b) => (RANK[b.level] > RANK[a.level] ? b : a)) : null;
+      const msg = list?.length ? list.map((x) => x.message).join('\n') : '';
       invSt.className = 'inv-st' + (r ? ' ' + r.level : '');
       invSt.textContent = !r ? '' : r.level === 'error' ? '✗' : r.level === 'warn' ? '!' : '✓';
-      invSt.title = r ? r.message : '';
+      invSt.title = msg;
       invNo.classList.toggle('invalid', r?.level === 'error');
-      invNo.title = r ? r.message : '';
+      invNo.classList.toggle('warnbox', r?.level === 'warn');
+      invNo.title = msg;
     };
     ctrls.set(l, { partyP, invNo, invDate, refreshTax, setInvStatus });
 
@@ -385,6 +513,7 @@ export function createEditor(opts) {
     if (!(t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement)) return;
     const tr = t.closest('tr'); if (!tr || tr.dataset.e === undefined) return;
     const ei = Number(tr.dataset.e), li = Number(tr.dataset.l);
+    if (ev.key.startsWith('Arrow') && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) { arrowKey(ev, t); return; }
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); if (!single) { t.blur(); addEntry(); } return; }
     if (ev.key !== 'Enter' || ev.shiftKey) return;
     ev.preventDefault();
@@ -396,6 +525,59 @@ export function createEditor(opts) {
       if (li < e.lines.length - 1) focusCell({ e: ei, l: li + 1, f: 'account' });
       else { e.lines.push(emptyLine()); redraw({ e: ei, l: li + 1, f: 'account' }); }
     }, 0);
+  }
+
+  // ===== التنقل بالأسهم مثل Excel =====
+  //   أعلى/أسفل: العمود نفسه في السطر السابق/التالي (والتاريخ/النوع/البيان: الخانة نفسها في القيد السابق/التالي)
+  //   يمين/يسار (الصفحة من اليمين إلى اليسار): الخانة المجاورة. إذا كان في الخانة نص غير محدد كله يحرك السهم المؤشر
+  //   داخل النص أولًا، وعند وصوله إلى الطرف ينتقل. الأسهم لا تُنشئ سطورًا جديدة.
+  const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), textarea:not([disabled])';
+  const ctlsIn = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+  const colOf = (x) => [...(x.closest('td')?.classList || [])].find((c) => c.startsWith('c-'));
+  function goTo(x) {
+    if (!x) return false;
+    x.focus();
+    try { if (x.select && x.type !== 'date') x.select(); } catch { /* بعض الخانات لا تدعم التحديد */ }
+    return true;
+  }
+  function moveV(t, dir) {
+    const tr = t.closest('tr'); const col = colOf(t);
+    if (col === 'c-no' || col === 'c-desc') {
+      for (let ei = Number(tr.dataset.e) + dir; ei >= 0 && ei < entries.length; ei += dir) {
+        const x = el.querySelector(`tr[data-e="${ei}"][data-l="0"] [data-f="${t.dataset.f}"]`);
+        if (x && !x.disabled && x.offsetParent !== null) return goTo(x);
+      }
+      return false;
+    }
+    const rows = [...tr.parentElement.rows];
+    for (let i = rows.indexOf(tr) + dir; i >= 0 && i < rows.length; i += dir) {
+      const td = rows[i].querySelector('td.' + col);
+      const x = td && ctlsIn(td)[0];
+      if (x) return goTo(x);
+    }
+    return false;
+  }
+  function moveH(t, dir) {
+    const tr = t.closest('tr');
+    const first = tr.dataset.l === '0' ? tr : el.querySelector(`tr[data-e="${tr.dataset.e}"][data-l="0"]`);
+    const head = tr === first || !first ? [] : [...first.querySelectorAll('td.c-no, td.c-desc')].flatMap(ctlsIn);
+    const list = [...head, ...ctlsIn(tr)];
+    const i = list.indexOf(t);
+    return i >= 0 && goTo(list[i + dir]);
+  }
+  function arrowKey(ev, t) {
+    const k = ev.key;
+    const vert = k === 'ArrowUp' || k === 'ArrowDown';
+    if (!vert && k !== 'ArrowLeft' && k !== 'ArrowRight') return;
+    const move = () => (vert ? moveV(t, k === 'ArrowDown' ? 1 : -1) : moveH(t, k === 'ArrowLeft' ? 1 : -1));
+    const area = t instanceof HTMLTextAreaElement;
+    // القوائم (النوع/الفئة) والتاريخ لأعلى/لأسفل والخانات ذات السطر الواحد لأعلى/لأسفل: انتقال مباشر
+    if (t instanceof HTMLSelectElement || (vert && !area)) { ev.preventDefault(); move(); return; }
+    if (t.type === 'date') return;   // يمين/يسار داخل التاريخ: بين اليوم والشهر والسنة
+    const v = t.value; const s0 = t.selectionStart; const s1 = t.selectionEnd;
+    if (!v || (s0 === 0 && s1 === v.length)) { ev.preventDefault(); move(); return; }
+    // المؤشر داخل النص: يُترك ليتحرك، وإذا لم يتحرك (عند الطرف) يتم الانتقال
+    setTimeout(() => { if (document.activeElement === t && t.selectionStart === s0 && t.selectionEnd === s1) move(); }, 0);
   }
 
   // تجميع القيود للحفظ مع فحص سريع في الشاشة. يُرجع {payload, clean} أو يرمي خطأً يحدد مكان السطر
@@ -446,6 +628,10 @@ export function createEditor(opts) {
   return {
     el, collect, showServerError, showError,
     get entries() { return entries; },
-    load(list, notice) { entries = list; errorAt = null; draw(notice); },
+    // التنبيهات الحالية (خطأ/تنبيه) — تستخدمها شاشة الحفظ للتأكيد
+    issues() { return collectIssues().filter((r) => r.level !== 'info'); },
+    // قبل الحفظ: فحص الأرقام التي لم تُفحص بعد فورًا (دون انتظار المؤقت)
+    async flushChecks() { clearTimeout(refTimer); await runRefs(); },
+    load(list, notice) { entries = list; errorAt = null; refHits = new Map(); draw(notice); },
   };
 }

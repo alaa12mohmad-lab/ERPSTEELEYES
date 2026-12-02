@@ -14,6 +14,14 @@ function emptyCols(lines) {
   return Object.entries(has).filter(([, f]) => !lines.some(f)).map(([k]) => 'hide-' + k).join(' ');
 }
 
+// قبل الحفظ: إذا وُجدت تنبيهات تكرار في أرقام الفواتير يُطلب تأكيد المستخدم (التنبيه نفسه لا يمنع الحفظ)
+async function confirmInvoiceIssues(editor) {
+  try { await editor.flushChecks?.(); } catch { /* الفحص اختياري */ }
+  const n = editor.issues?.().length || 0;
+  if (!n) return true;
+  return confirmDialog(`توجد ${n} تنبيهات على أرقام الفواتير (قد تكون الفاتورة مسجّلة من قبل) — التفاصيل في الشريط أعلى الجدول. هل تريد الحفظ رغم ذلك؟`, { ok: 'نعم، احفظ' });
+}
+
 export function renderJournal(el, { focusEntry } = {}) {
   let company = null; let lk = null;
   let mode = 'new'; let batches = []; let idx = -1;
@@ -111,6 +119,7 @@ export function renderJournal(el, { focusEntry } = {}) {
     let c;
     try { c = editor.collect(); } catch (err) { editor.showError(err.message, err.at); toast(err.message, 'bad'); return; }
     const btn = body.querySelector('.btn.primary'); if (btn) btn.disabled = true;
+    if (!(await confirmInvoiceIssues(editor))) { if (btn) btn.disabled = false; return; }
     try {
       const res = await rpc('post_batch', { p_company: company, p_entries: c.payload }, 'accounting');
       store.set(draftKey(), null);
@@ -167,18 +176,76 @@ export function renderJournal(el, { focusEntry } = {}) {
       });
     });
     const printBtn = h('button', { class: 'btn', onclick: (ev) => { ev.stopPropagation(); printEntries((ents || []).map((e) => ({ entry: e, lines: byEntry[e.id] || [] })), users || []); } }, 'طباعة الصفحة');
+    // إضافة قيود جديدة إلى الصفحة نفسها بعد حفظها (القيود المحفوظة لا تتغير)
+    const appendBox = h('div');
+    const canAppend = state.can('accounting', 2) && (ents || []).length < 200;
+    const addBtn = canAppend ? h('button', { class: 'btn primary', onclick: () => openAppend(b, ents || [], appendBox, addBtn) }, '+ إضافة قيود لهذه الصفحة') : null;
     body.replaceChildren(
       h('div', { class: 'notice', style: { marginBottom: '10px', display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' } },
         h('strong', {}, `صفحة رقم ${b.batch_no} — ${b.fiscal_year}`), h('span', {}, `حُفظت ${fmt.datetime(b.created_at)}`), who && h('span', {}, 'بواسطة ' + who),
         h('span', {}, `${(ents || []).length} قيد` + (nCancelled ? ` (${nCancelled} ملغي)` : '')), h('span', { class: 'help' }, 'اضغط على أي قيد لفتحه: طباعة، تعديل، إلغاء، عكس، حذف.'),
-        h('span', { class: 'grow' }), printBtn),
+        h('span', { class: 'grow' }), addBtn, printBtn),
       h('div', { class: 'card' }, h('div', { class: 'table-wrap je-wrap' }, h('table', { class: 'grid je-grid view ' + emptyCols(lines || []) },
         h('thead', {}, h('tr', {}, [['', 'القيد'], ['', 'التاريخ'], ['', 'البيان'], ['', 'الحساب'], ['', 'مدين'], ['', 'دائن'], ['party', 'الطرف'], ['inv', 'رقم الفاتورة'],
           ['invdate', 'تاريخ الفاتورة'], ['due', 'الاستحقاق'], ['tax', 'الضريبة'], ['project', 'المشروع'], ['cc', 'مركز التكلفة'], ['eq', 'المعدة'], ['item', 'البند'], ['note', 'بيان السطر']].map(([k, t]) => h('th', { class: k ? 'c-' + k : '' }, t)))),
         tbody,
         h('tfoot', {}, h('tr', {}, h('td', { colspan: 4, style: { fontWeight: 700 } }, 'الإجمالي' + (nCancelled ? ' (بدون الملغي)' : '')),
-          h('td', { class: 'num', style: { fontWeight: 700 } }, fmt.num(totD)), h('td', { class: 'num', style: { fontWeight: 700 } }, fmt.num(totC)), h('td', { colspan: 9 })))))));
-    if (highlightEntry) setTimeout(() => body.querySelector('tr.hl')?.scrollIntoView({ block: 'center' }), 50);
+          h('td', { class: 'num', style: { fontWeight: 700 } }, fmt.num(totD)), h('td', { class: 'num', style: { fontWeight: 700 } }, fmt.num(totC)), h('td', { colspan: 9 })))))),
+      appendBox);
+    // إذا وُجدت مسودة إضافة غير محفوظة لهذه الصفحة تُفتح تلقائيًا حتى لا تضيع
+    if (canAppend && Array.isArray(store.get(appendKey(b.id), null))) openAppend(b, ents || [], appendBox, addBtn);
+    else if (highlightEntry) setTimeout(() => body.querySelector('tr.hl')?.scrollIntoView({ block: 'center' }), 50);
+  }
+
+  // ===================================================================
+  // إضافة قيود لصفحة محفوظة
+  // ===================================================================
+  const appendKey = (batchId) => `erp-je-append-${batchId}-${state.profile?.id || ''}`;
+  function openAppend(b, ents, box, btn) {
+    if (btn) btn.style.display = 'none';
+    const key = appendKey(b.id);
+    const d = store.get(key, null);
+    const last = ents.filter((e) => e.status !== 'cancelled').map((e) => e.entry_date).sort().pop();
+    const t = new Date(); const todayStr = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+    const defDate = t.getFullYear() === b.fiscal_year ? todayStr : (last || `${b.fiscal_year}-12-31`);
+    const list = Array.isArray(d) && d.length ? d.map((e) => ({ ...emptyEntry(), ...e, lines: (e.lines || []).map((l) => ({ ...emptyLine(), ...l })) })) : [emptyEntry(defDate)];
+    let timer = null;
+    const dropDraft = () => { store.set(key, null); try { localStorage.removeItem(key); } catch { /* التخزين غير متاح */ } };
+    const ed = createEditor({ lk, company, entries: list,
+      onChange: () => { clearTimeout(timer); timer = setTimeout(() => store.set(key, ed?.entries), 400); },
+      notice: Array.isArray(d) && d.length ? 'استُرجعت مسودة إضافة لهذه الصفحة لم تُحفظ بعد.' : null,
+      footExtras: () => [
+        h('button', { class: 'btn', onclick: async () => {
+          if (!(await confirmDialog('إلغاء الإضافة ومسح القيود التي لم تُحفظ بعد؟', { ok: 'إلغاء الإضافة', danger: true }))) return;
+          clearTimeout(timer); dropDraft(); box.replaceChildren(); if (btn) btn.style.display = '';
+        } }, 'إلغاء الإضافة'),
+        h('button', { class: 'btn primary', onclick: save }, 'حفظ الإضافة')] });
+    async function save(ev) {
+      document.activeElement?.blur();
+      await new Promise((r) => setTimeout(r, 20));
+      let c;
+      try { c = ed.collect(); } catch (err) { ed.showError(err.message, err.at); toast(err.message, 'bad'); return; }
+      const sb = ev?.currentTarget; if (sb) sb.disabled = true;
+      try {
+        if (!(await confirmInvoiceIssues(ed))) return;
+        const res = await rpc('post_batch_append', { p_batch: b.id, p_entries: c.payload }, 'accounting');
+        clearTimeout(timer); dropDraft();
+        const nos = res.entries.map((x) => x.entry_no);
+        toast(`أُضيف ${nos.length} قيد للصفحة ${res.batch_no} — ${nos.length > 1 ? `القيود ${Math.min(...nos)} إلى ${Math.max(...nos)}` : `القيد ${nos[0]}`}`, 'ok');
+        go(idx, res.entries[0]?.id);
+      } catch (err) {
+        if (/post_batch_append|function .* does not exist|Could not find the function/i.test(err.message)) {
+          ed.showError('لم يُطبَّق تحديث قاعدة البيانات 041 بعد — شغّل الملف 041_entry_tools.sql في SQL Editor أولًا. القيود محفوظة كمسودة ولن تضيع.');
+        } else ed.showServerError(err.message, c.clean);
+        toast(err.message, 'bad');
+      } finally { if (sb) sb.disabled = false; }
+    }
+    box.replaceChildren(h('div', { class: 'card', style: { marginTop: '14px', padding: '12px 12px 0' } },
+      h('div', { style: { display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap', marginBottom: '10px' } },
+        h('strong', {}, `إضافة قيود للصفحة ${b.batch_no} — ${b.fiscal_year}`),
+        h('span', { class: 'help' }, `تأخذ القيود الجديدة الأرقام التالية في سنة ${b.fiscal_year}، ويجب أن يكون تاريخها في السنة نفسها. القيود المحفوظة في الصفحة لا تتغير.`)),
+      ed.el));
+    setTimeout(() => { box.scrollIntoView({ block: 'start', behavior: 'smooth' }); box.querySelector('[data-f="desc"]')?.focus(); }, 60);
   }
 
   init();

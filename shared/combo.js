@@ -1,7 +1,8 @@
 // قائمة اختيار بالبحث (بديل datalist): قائمة عائمة تحت الخانة، مجموعات، تمييز الجزء المكتوب، آخر اختيارات، الرصيد بجانب الاسم.
 //   الكتابة مثل Excel: دخول الخانة يحدد النص كله فيستبدله أي حرف، وDelete يُفرغ الخانة، وEsc يعيد القيمة السابقة.
 //   الخيار: { id, code, name, label, group?, kind?, special?, combo? }
-//   combo({ options, listKey, value, placeholder, cls, onChange(o), onSpecial(o), meta(o) → نص جانبي, onOpen(), disabled })
+//   combo({ options, listKey, value, placeholder, cls, onChange(o), onSpecial(o), meta(o) → نص جانبي, onOpen(), disabled, gridNav })
+//   gridNav (محرر القيود فقط): السهم لأعلى/لأسفل دون كتابة ينتقل بين السطور بدل القائمة؛ وبعد الكتابة أو مع Alt يتحرك داخل القائمة
 //   يُرجع { el (الخانة نفسها), id, set(id), resolve(), setOptions(list, key), setDisabled(b), refresh() }
 import { h } from './ui.js';
 
@@ -45,10 +46,11 @@ function mark(text, q) {
   return [t.slice(0, i), h('mark', {}, t.slice(i, i + word.length)), t.slice(i + word.length)];
 }
 
-export function combo({ options, listKey = 'x', value = null, placeholder = '', cls = '', onChange, onSpecial, meta, onOpen, disabled = false }) {
+export function combo({ options, listKey = 'x', value = null, placeholder = '', cls = '', onChange, onSpecial, meta, onOpen, disabled = false, gridNav = false }) {
   const input = h('input', { class: 'input cell-input combo ' + cls, placeholder, disabled, autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-autocomplete': 'list' });
   let opts = options; let key = listKey; let id = null; let committed = '';
   let open = false; let shown = []; let active = -1; let query = '';
+  let kbdList = false;   // دخل المستخدم القائمة بلوحة المفاتيح (Alt+سهم) — تبقى الأسهم داخل القائمة
 
   const find = (x) => (x ? opts.find((o) => o.id === x) : null);
   const set = (v) => {
@@ -126,14 +128,14 @@ export function combo({ options, listKey = 'x', value = null, placeholder = '', 
   function openList() {
     if (input.disabled) return;
     if (owner && owner !== api) owner.close();
-    owner = api; open = true; active = -1;
+    owner = api; open = true; active = -1; kbdList = false;
     getPanel().classList.add('show');
     render(); place();
     if (onOpen) Promise.resolve(onOpen()).then((changed) => { if (changed && open && owner === api) { render(); place(); } }).catch(() => {});
   }
   function close() {
     if (owner === api) { getPanel().classList.remove('show'); owner = null; }
-    open = false;
+    open = false; kbdList = false;
   }
   function commit(o, fire = true) {
     const before = id;
@@ -168,8 +170,10 @@ export function combo({ options, listKey = 'x', value = null, placeholder = '', 
   input.addEventListener('input', () => { justFocused = false; query = input.value.trim() === committed ? '' : input.value; active = -1; if (!open) openList(); else { render(); place(); } });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (gridNav && !e.altKey && !query && !kbdList) return;   // يُترك السهم للجدول (التنقل بين السطور)
       e.preventDefault(); e.stopPropagation();
-      if (!open) { openList(); return; }
+      if (!open) { openList(); kbdList = true; return; }
+      kbdList = true;
       active = Math.max(0, Math.min(shown.length - 1, active + (e.key === 'ArrowDown' ? 1 : -1))); paintActive();
     } else if (e.key === 'Enter') {
       if (open && active >= 0 && shown[active] && (query || shown[active].id !== id)) { const o = shown[active]; choose(o); if (o.special) { e.preventDefault(); e.stopPropagation(); } }
