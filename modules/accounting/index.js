@@ -12,6 +12,7 @@ import { renderContracts } from './contracts.js';
 import { renderClosing } from './closing.js';
 import { renderSales } from './sales.js';
 import { renderQuotes } from './quotes.js';
+import { renderDrafts } from './drafts.js';
 import { renderIntegrity } from './integrity.js';
 
 const IN = 'الإدخال', SETUP = 'الإعداد', REP = 'التقارير', TAX = 'الفواتير والضريبة', CASH = 'السيولة';
@@ -44,6 +45,7 @@ export default {
     { path: 'equipment', title: 'المعدات', group: REP, render: renderEquipment },
     { path: 'cost-centers', title: 'مراكز التكلفة', group: REP, render: renderCostCenters },
     { path: 'quotes', title: 'عروض الأسعار', group: TAX, wide: true, subtitle: 'عروض على ترويسة الشركة تُحفظ PDF: مسودة ← مُرسَل ← مقبول ← تحويل إلى فاتورة أو أمر شراء', render: renderQuotes },
+    { path: 'drafts', title: 'مسودات الفواتير', group: TAX, wide: true, subtitle: 'فاتورة مبدئية أو مسودة (فاتورة عادية أو مستخلص) تُرسل للعميل قبل إصدار الفاتورة من المنارة: رقم متسلسل وأرشيف وطباعة على الترويسة بالعربي أو الإنجليزي، ثم تحويل إلى فاتورة مبيعات', render: renderDrafts },
     { path: 'sales', title: 'فواتير المبيعات', group: TAX, wide: true, subtitle: 'فواتير المنارة برقمها: تُربط بالعقد أو أمر الشراء والمشروع، وتمر بالاعتماد قبل أن تصبح قيدًا', render: renderSales },
     { path: 'invoices', title: 'الفواتير', group: TAX, render: renderInvoices },
     { path: 'vat', title: 'الإقرار الضريبي', group: TAX, render: renderVatReturn },

@@ -73,6 +73,38 @@ export function amountInWords(v) {
   return words ? `فقط ${words} لا غير` : 'صفر';
 }
 
+// المبلغ بالحروف بالإنجليزية (للمستندات الإنجليزية): Saudi Riyals One Thousand Fifty and Twenty-Five Halalas Only
+const EN_ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen',
+  'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const EN_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+function enBelow1000(n) {
+  const parts = [];
+  const hnd = Math.floor(n / 100), rest = n % 100;
+  if (hnd) parts.push(`${EN_ONES[hnd]} Hundred`);
+  if (rest) parts.push(rest < 20 ? EN_ONES[rest] : EN_TENS[Math.floor(rest / 10)] + (rest % 10 ? '-' + EN_ONES[rest % 10] : ''));
+  return parts.join(' ');
+}
+export function numberToWordsEn(n) {
+  n = Math.floor(Math.abs(n));
+  if (n === 0) return 'Zero';
+  const scales = ['', 'Thousand', 'Million', 'Billion'];
+  const out = []; let i = 0;
+  while (n > 0 && i < scales.length) {
+    const g = n % 1000;
+    if (g) out.unshift(enBelow1000(g) + (scales[i] ? ' ' + scales[i] : ''));
+    n = Math.floor(n / 1000); i++;
+  }
+  return out.join(' ');
+}
+export function amountInWordsEn(v) {
+  const total = Math.round(Math.abs(Number(v) || 0) * 100);
+  const riyals = Math.floor(total / 100), halalas = total % 100;
+  if (!riyals && !halalas) return 'Zero';
+  const r = riyals ? `Saudi Riyals ${numberToWordsEn(riyals)}` : '';
+  const hl = halalas ? `${numberToWordsEn(halalas)} Halala${halalas === 1 ? '' : 's'}` : '';
+  return [r, hl].filter(Boolean).join(' and ') + ' Only';
+}
+
 // ---------------------------------------------------------------------
 // السند
 // ---------------------------------------------------------------------

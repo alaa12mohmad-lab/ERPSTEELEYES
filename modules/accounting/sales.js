@@ -135,7 +135,7 @@ export function renderSales(el) {
 
 // ---------------------------------------------------------------------
 // المحرر: فاتورة جديدة/مسودة/عرض فاتورة، أو إشعار دائن
-//   opts: { id?, doc_type?, company_id?, contract_id?, bill_kind?, original_id?, prefill? (من عرض سعر), onSaved?(id), onDone }
+//   opts: { id?, doc_type?, company_id?, contract_id?, bill_kind?, original_id?, prefill? (من عرض سعر أو مسودة), saveWith?(p), onSaved?(id), onDone }
 // ---------------------------------------------------------------------
 export async function salesEditor(opts = {}) {
   let inv = null;
@@ -162,8 +162,8 @@ export async function salesEditor(opts = {}) {
   const refSel = h('select', { class: 'input' });
   const kindSel = h('select', { class: 'input' });
   const origSel = h('select', { class: 'input' });
-  const rec = h('input', { class: 'input', type: 'number', step: '0.01', placeholder: 'تلقائي', value: inv?.recovery ?? '' });
-  const ret = h('input', { class: 'input', type: 'number', step: '0.01', placeholder: 'تلقائي', value: inv?.retention ?? '' });
+  const rec = h('input', { class: 'input', type: 'number', step: '0.01', placeholder: 'تلقائي', value: inv?.recovery ?? opts.prefill?.recovery ?? '' });
+  const ret = h('input', { class: 'input', type: 'number', step: '0.01', placeholder: 'تلقائي', value: inv?.retention ?? opts.prefill?.retention ?? '' });
   const notes = h('input', { class: 'input', value: inv?.notes || opts.prefill?.notes || '' });
   const slot = { party: h('div'), project: h('div'), partyAcc: h('div'), vat: h('div') };
   const itemsBox = h('div');
@@ -198,7 +198,12 @@ export async function salesEditor(opts = {}) {
     }
     fillRefs();
     items = (inv?.items?.length ? inv.items : opts.prefill?.items?.length ? opts.prefill.items : [{ description: '', qty: 1, price: '' }]).map((x) => ({ ...x }));
-    if (!inv && opts.prefill) { const def = lk.revenue.find((x) => x.row.project_rule !== 'forbidden')?.id || lk.revenue[0]?.id; items.forEach((x) => { if (!x.account_id) x.account_id = def; }); }
+    if (!inv && opts.prefill) {
+      // على عقد/أمر شراء: حساب إيراد العقد؛ وإلا أول حساب إيراد
+      const cc = opts.contract_id ? contracts.find((x) => x.id === opts.contract_id) : null;
+      const def = cc?.main_account_id || lk.revenue.find((x) => x.row.project_rule !== 'forbidden')?.id || lk.revenue[0]?.id;
+      items.forEach((x) => { if (!x.account_id) x.account_id = def; });
+    }
     if (!inv && opts.contract_id) refSel.value = opts.contract_id;
     if (!inv && opts.bill_kind) kindSel.value = opts.bill_kind;
     applyRef(true);
@@ -319,7 +324,10 @@ export async function salesEditor(opts = {}) {
     const c = contracts.find((x) => x.id === refSel.value);
     const accName = (id) => lk.accounts.find((a) => a.id === id)?.label || '';
     const sum = (k) => r.lines.reduce((x, l) => x + Number(l[k] || 0), 0);
+    const cmp = opts.prefill?.compare_net;
     prev.replaceChildren(
+      cmp != null && !inv && Math.abs(Number(r.net) - cmp) > 0.005 ? h('div', { class: 'notice warn', style: { marginTop: '12px' } },
+        `⚠ صافي الفاتورة هنا ${fmt.num(r.net)} مختلف عن صافي المسودة ${opts.prefill.compare_label || ''} (${fmt.num(cmp)}) — راجع البنود أو الاسترداد والمحتجز قبل الحفظ`) : '',
       Number(r.over) > 0 ? h('div', { class: 'notice warn', style: { marginTop: '12px' } },
         `⚠ هذه الفاتورة ستتجاوز قيمة أمر الشراء بمبلغ ${fmt.num(r.over)} — وسيُعلَّم الأمر «يحتاج إلى تعديل من العميل». عند وصول التعديل سجّله من صفحة العقود وأوامر الشراء.`) : '',
       h('div', { class: 'kpis', style: { marginTop: '12px' } },

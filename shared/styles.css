@@ -989,3 +989,9 @@ td.ok { color: var(--ok); }
 .inv-issues li.warn { color: var(--warn); }
 .inv-issues a { color: inherit; font-weight: 700; text-decoration: underline; }
 .inv-st { font-size: calc(15px * var(--fs, 1)); }
+
+/* 0.18: مسودات الفواتير والفواتير المبدئية (عربي أو إنجليزي) */
+.pf-nottax { text-align: center; font-size: 9pt; color: #333; margin: -1mm 0 3mm; }
+.qt-items.pf-progress { margin-top: 3mm; }
+.qt-items td.n.c { text-align: center; }
+#print-area.qt[dir="ltr"] .qt-totals td, #print-area.qt[dir="ltr"] .qt-items td.n:not(.c) { text-align: right; }

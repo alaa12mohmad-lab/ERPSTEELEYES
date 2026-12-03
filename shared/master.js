@@ -173,6 +173,8 @@ export function renderMaster(container, cfg) {
       for (const f of fields) {
         if (f.readonly || (!isNew && f.readonlyOnEdit)) continue;
         values[f.key] = readField(m.body, f);
+        // عمود اختياري أُضيف في تحديث لاحق: لا يُرسل فارغًا إن لم يكن موجودًا في الصف (يبقى الحفظ سليمًا لو التطبيق سبق تحديث قاعدة البيانات)
+        if (f.optionalColumn && (values[f.key] === null || values[f.key] === undefined || values[f.key] === '') && (isNew || !(f.key in row))) { delete values[f.key]; continue; }
         if (f.required && (values[f.key] === null || values[f.key] === undefined || values[f.key] === '')) {
           toast(`الحقل "${f.label}" مطلوب`, 'bad'); m.body.querySelector('#f_' + f.key)?.focus(); return;
         }

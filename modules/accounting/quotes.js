@@ -1,4 +1,4 @@
-// عروض الأسعار: مسودة ← مُرسَل ← مقبول / مرفوض ← محوّل إلى فاتورة مبيعات أو أمر شراء
+// عروض الأسعار: مسودة ← مُرسَل ← مقبول / مرفوض ← محوّل إلى فاتورة مبيعات أو أمر شراء أو مسودة فاتورة
 //   تُطبع على ترويسة الشركة (صورة A4) وتُحفظ PDF من نافذة الطباعة باسم العرض.
 //   العرض المرسل لا يُعدَّل: تُنشأ منه «مراجعة» بالرقم نفسه، وتبقى السابقة محفوظة.
 //   عرض السعر ليس مستندًا ضريبيًا ولا ينشئ أي قيد.
@@ -10,6 +10,7 @@ import { loadLookups, picker, today } from './lookups.js';
 import { amountInWords } from './print.js';
 import { salesEditor } from './sales.js';
 import { contractForm } from './contracts.js';
+import { draftEditor } from './drafts.js';
 
 const ids = () => (state.selectedCompanies.length ? state.selectedCompanies : state.companies().map((c) => c.id));
 export const QSTATE = {
@@ -20,6 +21,7 @@ const badge = (s) => h('span', { class: 'badge ' + (QSTATE[s]?.[1] || '') }, QST
 const num = (v) => fmt.num(v);
 const qty = (v) => (Number(v) % 1 === 0 ? String(Number(v)) : fmt.num(v, 3).replace(/0+$/, ''));
 const ref = (q) => q.quote_no + (q.revision > 1 ? ` (مراجعة ${q.revision})` : '');
+const CONV = { invoice: 'فاتورة', po: 'أمر شراء', draft: 'مسودة' };
 const UNITS = ['طن', 'كجم', 'م²', 'م', 'م³', 'قطعة', 'مقطوعية', 'يوم', 'ساعة', 'شهر', 'رحلة', 'لتر'];
 
 async function settingsVal(key, fallback) {
@@ -84,7 +86,7 @@ export function renderQuotes(el) {
           h('td', {}, r.project_code ? `${r.project_code} — ${r.project_name}` : ''),
           h('td', { class: 'num' }, h('b', {}, num(r.total))), h('td', {}, fmt.date(r.valid_until)),
           h('td', {}, badge(r.display_state), r.display_state === 'rejected' && r.reject_reason ? h('div', { class: 'help' }, r.reject_reason) : null),
-          h('td', {}, r.converted_ref ? `${r.converted_kind === 'invoice' ? 'فاتورة' : 'أمر شراء'} ${r.converted_ref}` : '')))
+          h('td', {}, r.converted_ref ? `${CONV[r.converted_kind] || ''} ${r.converted_ref}` : '')))
           : h('tr', {}, h('td', { colspan: 9, class: 'empty' }, rows.length ? 'لا توجد نتائج' : 'لا توجد عروض أسعار في هذه الفترة')))))));
   }
   load();
@@ -199,7 +201,7 @@ export async function quoteEditor(opts = {}) {
   prospectField.append(F('اسم العميل المحتمل', pName, { req: true, help: 'يُسجَّل عميلًا عند تحويل العرض' }), F('جوال العميل', pPhone));
   if (q) {
     const info = [badge(st), ` ${ref(q)} — ${state.companyName(q.company_id)}`,
-      q.converted_ref ? ` — حُوّل إلى ${q.converted_kind === 'invoice' ? 'فاتورة' : 'أمر شراء'} ${q.converted_ref}` : '',
+      q.converted_ref ? ` — حُوّل إلى ${CONV[q.converted_kind] || ''} ${q.converted_ref}` : '',
       q.display_state === 'rejected' && q.reject_reason ? ` — سبب الرفض: ${q.reject_reason}` : '',
       !q.is_latest ? ' — توجد مراجعة أحدث من هذا العرض' : ''];
     m.body.append(h('div', { class: 'notice', style: { marginBottom: '12px' } }, ...info));
@@ -257,7 +259,8 @@ export async function quoteEditor(opts = {}) {
   }
   if (q && lvl2 && ['accepted', 'sent', 'expired'].includes(st)) {
     btns.push(h('button', { class: 'btn accent', onclick: () => convert(q, 'invoice', () => { m.close(); done(); }) }, 'تحويل إلى فاتورة'),
-      h('button', { class: 'btn accent', onclick: () => convert(q, 'po', () => { m.close(); done(); }) }, 'تحويل إلى أمر شراء'));
+      h('button', { class: 'btn accent', onclick: () => convert(q, 'po', () => { m.close(); done(); }) }, 'تحويل إلى أمر شراء'),
+      h('button', { class: 'btn accent', onclick: () => convert(q, 'draft', () => { m.close(); done(); }) }, 'تحويل إلى مسودة فاتورة'));
   }
   btns.push(h('button', { class: 'btn', onclick: m.close }, 'إغلاق'));
   m.foot.append(...btns);
@@ -269,7 +272,7 @@ export async function quoteEditor(opts = {}) {
 async function convert(q, kind, closed) {
   let party = q.party_id;
   if (!party) {
-    if (!(await confirmDialog(`«${q.customer_name}» عميل محتمل غير مسجّل. سيُسجَّل عميلًا جديدًا ثم يُفتح ${kind === 'invoice' ? 'الفاتورة' : 'أمر الشراء'}. متابعة؟`, { ok: 'تسجيل ومتابعة' }))) return;
+    if (!(await confirmDialog(`«${q.customer_name}» عميل محتمل غير مسجّل. سيُسجَّل عميلًا جديدًا ثم يُفتح ${kind === 'invoice' ? 'الفاتورة' : kind === 'draft' ? 'المسودة' : 'أمر الشراء'}. متابعة؟`, { ok: 'تسجيل ومتابعة' }))) return;
     try {
       const r = await rpc('quick_add_party', { p_name: q.customer_name, p_customer: true, p_supplier: false, p_tax: null }, 'accounting');
       party = r.id;
@@ -285,6 +288,12 @@ async function convert(q, kind, closed) {
     // الحفظ والربط في عملية واحدة على الخادم: إما الاثنان أو لا شيء، والتكرار مرفوض
     salesEditor({ company_id: q.company_id, prefill: { party_id: party, project_id: q.project_id, items, no_vat: Number(q.vat_rate) === 0, notes: `من عرض السعر ${ref(q)}` },
       saveWith: (p) => rpc('convert_quotation_invoice', { p_quote: q.id, p_invoice: p }, 'accounting') });
+  } else if (kind === 'draft') {
+    // المسودة بلا خصم: يُوزَّع خصم العرض على الأسعار كما في التحويل إلى فاتورة
+    const items = distributeDiscount(q.items, Number(q.subtotal), base).map((x) => ({ description: x.description, unit: x.unit || '', qty: x.qty, price: x.price }));
+    if (Number(q.discount)) toast('وُزّع خصم العرض على أسعار البنود ليطابق إجمالي العرض', '');
+    draftEditor({ company_id: q.company_id, prefill: { party_id: party, project_id: q.project_id, items, with_vat: Number(q.vat_rate) > 0, subject: q.title, attention: q.attention || '',
+      notes: `من عرض السعر ${ref(q)}` }, saveWith: (p) => rpc('convert_quotation_draft', { p_quote: q.id, p_draft: p }, 'accounting') });
   } else {
     contractForm(null, () => toast(`رُبط العرض ${q.quote_no} بأمر الشراء`, 'ok'), { company_id: q.company_id, kind: 'po', title: q.title, contract_value: base, project_id: q.project_id, party_id: party,
       notes: `من عرض السعر ${ref(q)}`, saveWith: (row) => rpc('convert_quotation_po', { p_quote: q.id, p_contract: row }, 'accounting') });
