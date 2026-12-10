@@ -131,7 +131,7 @@ export async function draftEditor(opts = {}) {
   const itemsBox = h('div'); const prev = h('div'); const langWarn = h('div');
   const err = h('p', { class: 'notice bad', style: { display: 'none', marginTop: '10px' } });
   let items = (d?.items?.length ? d.items : pf.items?.length ? pf.items : [{ description: '', unit: '', qty: 1, price: '' }]).map((x) => ({ ...x }));
-  let pk = {}; let contracts = []; let card = null; let hasLetterhead = true;
+  let pk = {}; let contracts = []; let card = null; let hasLetterhead = true; let eqOpts = [];
 
   const F = (label, input, o = {}) => h('div', { class: 'field' + (o.wide ? ' wide' : ''), style: o.hide ? { display: 'none' } : {} },
     h('label', {}, label, o.req ? h('span', { class: 'req' }, '*') : ''), input, o.help ? h('div', { class: 'help' }, o.help) : null);
@@ -144,7 +144,7 @@ export async function draftEditor(opts = {}) {
       acc.from('contracts').select('*').eq('company_id', co).in('kind', ['customer', 'po']).order('contract_no'),
       core.from('company_letterheads').select('id').eq('company_id', co).eq('status', 'active').not('image', 'is', null).maybeSingle(),
     ]);
-    contracts = cs.data || []; hasLetterhead = !!lh.data;
+    contracts = cs.data || []; hasLetterhead = !!lh.data; eqOpts = lk.equipment || [];
     pk.party = picker({ options: lk.customers, listKey: 'pf-party', value: d?.party_id || pf.party_id || null, placeholder: 'العميل',
       onChange: async () => { await loadCard(true); fillRefs(); refresh(); } });
     pk.project = picker({ options: lk.projects, listKey: 'pf-proj-' + co, value: d?.project_id || pf.project_id || null, placeholder: 'بدون مشروع', onChange: refresh });
@@ -213,17 +213,21 @@ export async function draftEditor(opts = {}) {
         return e;
       };
       const sumCell = h('td', { class: 'num' }, num(amount(x)));
+      // المعدة (ملاحظة 21): داخلية — لا تُطبع، وتنتقل لفاتورة المبيعات عند التحويل
+      const eqPk = picker({ options: eqOpts, listKey: 'pf-eq', value: x.equipment_id || null, placeholder: 'بدون معدة', onChange: (o) => { x.equipment_id = o?.id || null; } });
+      eqPk.el.disabled = !editable;
       return h('tr', {},
         h('td', { style: { width: '34px', textAlign: 'center' } }, String(i + 1)),
         h('td', {}, inp('description', { ph: 'البيان', area: true })),
         h('td', { style: { width: '110px' } }, inp('unit', { ph: 'الوحدة', list: 'pf-units' })),
         h('td', { style: { width: '100px' } }, inp('qty', { num: true })), h('td', { style: { width: '140px' } }, inp('price', { num: true })), sumCell,
+        h('td', { style: { minWidth: '170px' } }, eqPk.el),
         h('td', { style: { width: '70px' } }, editable ? h('div', { style: { display: 'flex', gap: '2px' } },
           i > 0 ? h('button', { class: 'btn ghost', title: 'لأعلى', onclick: () => { [items[i - 1], items[i]] = [items[i], items[i - 1]]; drawItems(); } }, '↑') : null,
           items.length > 1 ? h('button', { class: 'btn ghost', title: 'حذف البند', onclick: () => { items.splice(i, 1); drawItems(); refresh(); } }, '×') : null) : null));
     };
     itemsBox.replaceChildren(unitList, h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
-      h('thead', {}, h('tr', {}, ['م', 'البيان', 'الوحدة', 'الكمية', 'سعر الوحدة', 'الإجمالي', ''].map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['م', 'البيان', 'الوحدة', 'الكمية', 'سعر الوحدة', 'الإجمالي', 'المعدة (داخلي)', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, items.map(row)))),
     editable ? h('button', { class: 'btn ghost', style: { marginTop: '6px' }, onclick: () => { items.push({ description: '', unit: items[items.length - 1]?.unit || '', qty: 1, price: '' }); drawItems(); } }, '＋ بند') : '');
   }
@@ -232,7 +236,7 @@ export async function draftEditor(opts = {}) {
     id: d?.id, company_id: coSel.value, kind: kindSel.value, title_kind: titleSel.value, lang: langSel.value, draft_date: date.value,
     party_id: pk.party?.id || null, customer_name: custName.value, customer_vat: custVat.value, customer_address: custAddr.value,
     attention: attention.value, subject: subject.value, project_id: pk.project?.id || null, contract_id: refSel.value || null,
-    items: items.map((x) => ({ description: x.description, unit: x.unit, qty: x.qty, price: x.price })), with_vat: vatOn.checked,
+    items: items.map((x) => ({ description: x.description, unit: x.unit, qty: x.qty, price: x.price, equipment_id: x.equipment_id || null })), with_vat: vatOn.checked,
     recovery: rec.value === '' ? null : Number(rec.value), retention: ret.value === '' ? null : Number(ret.value),
     print_notes: printNotes.value, notes: notes.value,
   });
@@ -372,7 +376,8 @@ export function convertDraft(d, onDone) {
     company_id: d.company_id, contract_id: d.contract_id || undefined, bill_kind: d.contract_id ? 'progress' : undefined,
     prefill: {
       party_id: d.party_id, project_id: d.project_id, no_vat: !d.contract_id && !d.with_vat,
-      items: (d.items || []).map((x) => ({ description: [x.description, x.unit ? `(${x.unit})` : ''].filter(Boolean).join(' '), qty: x.qty, price: x.price })),
+      items: (d.items || []).map((x) => ({ description: [x.description, x.unit ? `(${x.unit})` : ''].filter(Boolean).join(' '), qty: x.qty, price: x.price,
+        equipment_id: x.equipment_id || null })),
       recovery: d.recovery, retention: d.retention, notes: `من المسودة ${draftRef(d)}`,
       compare_net: Number(d.net_amount), compare_label: draftRef(d),
     },

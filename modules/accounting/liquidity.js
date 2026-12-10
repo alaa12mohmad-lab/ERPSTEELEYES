@@ -202,19 +202,24 @@ export function renderCashFlow(el) {
   const from = dateInput(yearStart()); const to = dateInput(today());
   const go = frame(el, [sel, h('span', {}, 'من'), from, h('span', {}, 'إلى'), to], async (out) => {
     const ids = sel.value ? [sel.value] : state.companies().map((c) => c.id);
-    const [rows, open, close] = await Promise.all([
+    const [rows, open, close, openIn] = await Promise.all([
       rpc('cash_flow_direct', { p_companies: ids, p_from: from.value, p_to: to.value }, 'accounting'),
       rpc('cash_total', { p_companies: ids, p_date: addDays(from.value, -1) }, 'accounting'),
       rpc('cash_total', { p_companies: ids, p_date: to.value }, 'accounting'),
+      // قبل تشغيل التحديث 043 الدالة غير موجودة: يعود العرض القديم (سطر الأرصدة الافتتاحية منفصل)
+      rpc('cash_opening_entries', { p_companies: ids, p_from: from.value, p_to: to.value }, 'accounting').catch(() => null),
     ]);
     const months = [...new Set(rows.map((r) => r.period))].sort();
     const mlabel = (d) => new Intl.DateTimeFormat('ar-EG', { month: 'short', year: '2-digit' }).format(new Date(d + 'T00:00:00'));
     const cell = (list) => months.map((m) => list.filter((r) => r.period === m).reduce((s, r) => s + Number(r.amount), 0));
     const tot = (arr) => arr.reduce((s, x) => s + x, 0);
     const net = tot(rows.map((r) => Number(r.amount)));
-    const opening = Number(open);
-    // أي فرق بين (أول المدة + الصافي) وآخر المدة = قيود افتتاحية داخل الفترة
-    const openingEntries = Number(close) - opening - net;
+    // النقدية أول المدة = الرصيد قبل الفترة + نقدية القيود الافتتاحية (نوعها «افتتاحي») داخل الفترة (ملاحظة 22)
+    //   القيود العادية في اليوم نفسه تبقى تدفقات — الفرز بنوع القيد نفسه
+    const opening = Number(open) + Number(openIn || 0);
+    // أي فرق متبقٍ بين (أول المدة + الصافي) وآخر المدة يظهر سطرًا لوحده (غالبًا تقريب في توزيع القيود المركبة)
+    const other = Number(close) - opening - net;
+    const otherLabel = openIn == null ? 'أرصدة افتتاحية مسجّلة داخل الفترة' : 'فروق أخرى';
     const trs = []; const aoa = [['البند', ...months.map(mlabel), 'الإجمالي']];
     for (const [k, name] of CLASSES) {
       const list = rows.filter((r) => r.cf_class === k); if (!list.length) continue;
@@ -237,10 +242,11 @@ export function renderCashFlow(el) {
         h('thead', {}, h('tr', {}, h('th', {}, 'البند'), ...months.map((m) => h('th', {}, mlabel(m))), h('th', {}, 'الإجمالي'))),
         h('tbody', {}, ...trs,
           h('tr', { class: 'fin-subtotal' }, h('td', {}, 'النقدية أول المدة'), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(opening))),
-          Math.abs(openingEntries) > 0.005 ? h('tr', { class: 'fin-account' }, h('td', {}, 'أرصدة افتتاحية مسجّلة داخل الفترة'), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(openingEntries))) : null,
+          Math.abs(other) > 0.005 ? h('tr', { class: 'fin-account', title: 'الفرق بين (أول المدة + صافي التغير) وآخر المدة — غالبًا تقريب في توزيع القيود المركبة' },
+            h('td', {}, otherLabel), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(other))) : null,
           h('tr', { class: 'fin-grand' }, h('td', {}, 'النقدية آخر المدة'), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(close))))))),
       h('p', { class: 'help' }, 'يُحدَّد البند من «بند التدفق» المكتوب على الحساب في الشجرة، وإلا من نوع الحساب. التحويل بين الصندوق والبنك لا يظهر لأنه ليس داخلًا ولا خارجًا.'));
-    aoa.push([], ['النقدية أول المدة', opening], ['النقدية آخر المدة', Number(close)]);
+    aoa.push([], ['النقدية أول المدة', opening], ...(Math.abs(other) > 0.005 ? [[otherLabel, other]] : []), ['النقدية آخر المدة', Number(close)]);
     return { name: 'التدفقات النقدية', print: { company: sel.value ? cname(sel.value) : 'كل الشركات', period: `من ${from.value} إلى ${to.value}`, fit: true, sign: true }, aoa };
   });
   go();

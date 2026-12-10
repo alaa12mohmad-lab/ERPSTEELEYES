@@ -248,15 +248,35 @@ export async function salesEditor(opts = {}) {
     drawItems(); refresh();
   }
 
+  // قاعدة المعدة لحساب الإيراد في السطر (ملاحظة 21)
+  const eqRule = (x) => lk.accounts.find((a) => a.id === accId(x.account_id))?.row?.equipment_rule || 'optional';
   function drawItems() {
     const c = contracts.find((x) => x.id === refSel.value);
     const kind = c ? kindSel.value : 'normal';
     const showAcc = kind === 'progress' || kind === 'normal';
+    const showEq = showAcc && items.some((x) => eqRule(x) !== 'forbidden');
     const total = items.reduce((s, x) => s + Math.round((Number(x.qty) || 0) * (Number(x.price) || 0) * 100) / 100, 0);
     const row = (x, i) => {
       const accPk = showAcc ? picker({ options: lk.revenue, listKey: 'si-rev-' + coSel.value, value: x.account_id || null, placeholder: 'حساب الإيراد',
-        onChange: (o) => { x.account_id = o?.id || null; refresh(); } }) : null;
+        onChange: (o) => {
+          const was = eqRule(x) === 'forbidden';
+          x.account_id = o?.id || null;
+          if (eqRule(x) === 'forbidden') x.equipment_id = null;
+          if (was !== (eqRule(x) === 'forbidden')) drawItems();
+          refresh();
+        } }) : null;
       if (accPk) accPk.el.disabled = !editable;
+      let eqCell = null;
+      if (showEq) {
+        const rule = eqRule(x);
+        if (rule === 'forbidden') eqCell = h('td', { class: 'help', title: 'حساب الإيراد لا يقبل معدة' }, '—');
+        else {
+          const eqPk = picker({ options: lk.equipment, listKey: 'si-eq', value: x.equipment_id || null, placeholder: rule === 'required' ? 'المعدة (إجباري)' : 'بدون معدة',
+            onChange: (o) => { x.equipment_id = o?.id || null; refresh(); } });
+          eqPk.el.disabled = !editable;
+          eqCell = h('td', { style: { minWidth: '200px' } }, eqPk.el);
+        }
+      }
       const inp = (k, o = {}) => {
         const e = h('input', { class: 'input' + (o.num ? '' : ''), type: o.num ? 'number' : 'text', step: '0.01', value: x[k] ?? '', disabled: !editable, placeholder: o.ph || '' });
         e.addEventListener('input', () => { x[k] = o.num ? e.value : e.value; sumCell.textContent = fmt.num(Math.round((Number(x.qty) || 0) * (Number(x.price) || 0) * 100) / 100); refresh(); drawTotal(); });
@@ -266,17 +286,18 @@ export async function salesEditor(opts = {}) {
       return h('tr', {},
         h('td', {}, inp('description', { ph: kind === 'advance' ? 'دفعة مقدمة' : kind === 'release' ? 'فك محتجز' : 'البيان' })),
         h('td', { style: { width: '90px' } }, inp('qty', { num: true })), h('td', { style: { width: '140px' } }, inp('price', { num: true })), sumCell,
-        showAcc ? h('td', { style: { minWidth: '220px' } }, accPk.el) : null,
+        showAcc ? h('td', { style: { minWidth: '220px' } }, accPk.el) : null, eqCell,
         h('td', {}, editable && items.length > 1 ? h('button', { class: 'btn ghost', title: 'حذف السطر', onclick: () => { items.splice(i, 1); drawItems(); refresh(); } }, '×') : null));
     };
     const totalCell = h('b', {}, fmt.num(total));
     const drawTotal = () => { totalCell.textContent = fmt.num(items.reduce((s, x) => s + Math.round((Number(x.qty) || 0) * (Number(x.price) || 0) * 100) / 100, 0)); };
     itemsBox.replaceChildren(h('table', { class: 'grid report' },
-      h('thead', {}, h('tr', {}, ['البيان', 'الكمية', 'السعر', 'الإجمالي', showAcc ? 'حساب الإيراد' : null, ''].filter((x) => x !== null).map((x) => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['البيان', 'الكمية', 'السعر', 'الإجمالي', showAcc ? 'حساب الإيراد' : null, showEq ? 'المعدة' : null, ''].filter((x) => x !== null).map((x) => h('th', {}, x)))),
       h('tbody', {}, items.map(row)),
       h('tfoot', {}, h('tr', {}, h('td', { colspan: 3 }, kind === 'progress' && c?.kind !== 'po' ? 'قيمة الأعمال (قبل الاسترداد والمحتجز والضريبة)' : 'الإجمالي قبل الضريبة'),
-        h('td', { class: 'num' }, totalCell), showAcc ? h('td') : null, h('td')))),
-    editable && (kind === 'progress' || kind === 'normal') ? h('button', { class: 'btn ghost', style: { marginTop: '6px' }, onclick: () => { items.push({ description: '', qty: 1, price: '', account_id: items[items.length - 1]?.account_id }); drawItems(); } }, '＋ سطر') : '');
+        h('td', { class: 'num' }, totalCell), showAcc ? h('td') : null, showEq ? h('td') : null, h('td')))),
+    editable && (kind === 'progress' || kind === 'normal') ? h('button', { class: 'btn ghost', style: { marginTop: '6px' }, onclick: () => { items.push({ description: '', qty: 1, price: '', account_id: items[items.length - 1]?.account_id }); drawItems(); } }, '＋ سطر') : '',
+    showEq && editable ? h('div', { class: 'help', style: { marginTop: '4px' } }, 'المعدة داخلية: تظهر في تقرير المعدات وربحيتها ولا تظهر للعميل. للفاتورة على أكثر من معدة: سطر لكل معدة بمبلغها.') : '');
   }
 
   const payload = () => {
@@ -285,7 +306,8 @@ export async function salesEditor(opts = {}) {
       id: inv?.id, company_id: coSel.value, doc_type: docType, invoice_no: no.value.trim(), invoice_date: date.value, due_date: due.value || null,
       party_id: pk.party.id, party_account_id: accId(pk.partyAcc.id), project_id: pk.project.id || null,
       contract_id: credit ? null : c?.id || null, bill_kind: credit ? 'normal' : c ? kindSel.value : 'normal', original_id: credit ? origSel.value || null : null,
-      items: items.map((x) => ({ description: x.description || null, qty: Number(x.qty) || 1, price: Number(x.price) || 0, account_id: accId(x.account_id) })),
+      items: items.map((x) => ({ description: x.description || null, qty: Number(x.qty) || 1, price: Number(x.price) || 0, account_id: accId(x.account_id),
+        equipment_id: c && kindSel.value !== 'progress' ? null : x.equipment_id || null })),
       recovery: rec.value === '' ? null : Number(rec.value), retention: ret.value === '' ? null : Number(ret.value),
       vat_account_id: accId(pk.vat.id), notes: notes.value,
     };
@@ -427,8 +449,55 @@ export async function salesEditor(opts = {}) {
     if (approvedInv && !inv.contract_id && !myLinks.length) btns.push(h('button', { class: 'btn', onclick: () => linkDialog({ inv, contracts, onDone: reopen }) }, 'ربط بأمر شراء'));
     btns.push(h('button', { class: 'btn', onclick: () => { m.close(); salesEditor({ doc_type: 'credit_note', company_id: inv.company_id, original_id: inv.id, onDone: opts.onDone }); } }, 'إشعار دائن على الفاتورة'));
   }
+  if (inv?.display_state === 'approved' && inv.entry_id && ['normal', 'progress'].includes(inv.bill_kind) && state.can('accounting', 3)) {
+    btns.push(h('button', { class: 'btn', title: 'المعدة لكل سطر والمشروع — دون تغيير المبالغ ودون إشعار دائن',
+      onclick: () => distDialog({ inv, lk, onDone: reopen }) }, 'تعديل التوزيع'));
+  }
   btns.push(h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
   m.foot.append(...btns);
+}
+
+// ---------------------------------------------------------------------
+// تعديل التوزيع لفاتورة معتمدة (ملاحظة 21-ب): المعدة لكل سطر، والمشروع للفاتورة العادية
+//   لا يتغير أي مبلغ أو حساب أو ضريبة — نسخة جديدة من القيد بالأبعاد الجديدة، مسجّلة في سجل النسخ
+// ---------------------------------------------------------------------
+async function distDialog({ inv, lk, onDone }) {
+  const m = modal({ title: 'تعديل التوزيع — ' + (inv.doc_type === 'credit_note' ? 'الإشعار ' : 'الفاتورة ') + inv.invoice_no });
+  const items = (inv.items || []).map((x) => ({ ...x }));
+  const canProj = !inv.contract_id && inv.doc_type === 'invoice';
+  const projPk = picker({ options: lk.projects, listKey: 'sd-proj-' + inv.company_id, value: inv.project_id || null, placeholder: 'بدون مشروع' });
+  projPk.el.disabled = !canProj;
+  const reason = h('input', { class: 'input', placeholder: 'مثال: الإيراد على المانليفت لا الكرين' });
+  const err = h('p', { class: 'notice bad', style: { display: 'none', marginTop: '10px' } });
+  const accRow = (id) => lk.accounts.find((a) => a.id === id)?.row;
+  const rows = items.map((x, i) => {
+    const a = accRow(x.account_id); const rule = a?.equipment_rule || 'optional';
+    let cell;
+    if (rule === 'forbidden') cell = h('span', { class: 'help' }, 'الحساب لا يقبل معدة');
+    else {
+      const pk = picker({ options: lk.equipment, listKey: 'sd-eq', value: x.equipment_id || null, placeholder: rule === 'required' ? 'المعدة (إجباري)' : 'بدون معدة',
+        onChange: (o) => { x.equipment_id = o?.id || null; } });
+      cell = pk.el;
+    }
+    return h('tr', {}, h('td', {}, String(i + 1)), h('td', {}, x.description || ''), h('td', { class: 'num' }, N(Math.round((Number(x.qty) || 1) * (Number(x.price) || 0) * 100) / 100)),
+      h('td', {}, a ? a.code + ' — ' + a.name : ''), h('td', { style: { minWidth: '220px' } }, cell));
+  });
+  m.body.append(
+    h('p', { class: 'notice', style: { marginBottom: '12px' } }, 'يتغير التوزيع فقط (المعدة والمشروع)، وتبقى المبالغ والحسابات والضريبة والعميل كما هي دون حاجة إلى إشعار دائن. يُسجَّل التعديل نسخةً جديدة من القيد في سجل النسخ، ولا يُتاح في الفترة المقفلة.'),
+    h('div', { class: 'field' }, h('label', {}, 'المشروع'), projPk.el,
+      h('div', { class: 'help' }, canProj ? 'على سطر العميل وأسطر الإيراد' : 'مشروع فاتورة العقد أو أمر الشراء أو الإشعار الدائن ثابت')),
+    h('div', { class: 'table-wrap', style: { marginTop: '10px' } }, h('table', { class: 'grid report' },
+      h('thead', {}, h('tr', {}, ['م', 'البيان', 'المبلغ', 'حساب الإيراد', 'المعدة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))),
+    h('div', { class: 'field', style: { marginTop: '10px' } }, h('label', {}, 'سبب التعديل', h('span', { class: 'req' }, '*')), reason), err);
+  const go = h('button', { class: 'btn primary', onclick: async () => {
+    err.style.display = 'none'; go.disabled = true;
+    try {
+      await rpc('set_sales_dims', { p_id: inv.id, p_project: canProj ? projPk.id || null : inv.project_id || null,
+        p_items: items.map((x) => ({ equipment_id: x.equipment_id || null })), p_reason: reason.value.trim() }, 'accounting');
+      toast('عُدِّل التوزيع', 'ok'); m.close(); onDone?.();
+    } catch (e) { err.textContent = e.message; err.style.display = ''; } finally { go.disabled = false; }
+  } }, 'حفظ التوزيع');
+  m.foot.append(go, h('button', { class: 'btn', onclick: m.close }, 'رجوع'));
 }
 
 // ---------------------------------------------------------------------
