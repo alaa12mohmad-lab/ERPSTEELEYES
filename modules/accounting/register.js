@@ -87,6 +87,35 @@ export async function openEntry(id, { onChange } = {}) {
   }
 }
 
+// عكس قيد: قيد جديد من نوع «عكسي» بتاريخ يختاره المستخدم (لا يسبق تاريخ القيد)، يقلب المدين والدائن بنفس الأبعاد،
+//   والقيد الأصلي يبقى كما هو ويظهر عليه «معكوس». يستدعي accounting.reverse_entry
+function reverseDialog(e, done) {
+  const m = modal({ title: `عكس القيد ${e.fiscal_year}-${e.entry_no}`, size: 'narrow' });
+  const t = today();
+  const date = h('input', { class: 'input', type: 'date', id: 'rev-date', min: e.entry_date, value: t < e.entry_date ? e.entry_date : t });
+  const reason = h('textarea', { class: 'input', id: 'rev-reason', rows: 2, placeholder: 'مثال: انتهاء القيد المؤقت بعد تغذية الصندوق' });
+  m.body.append(
+    h('p', { class: 'notice', style: { marginBottom: '12px' } },
+      'يُنشأ قيد عكسي جديد بالتاريخ المختار يقلب المدين والدائن بنفس الحسابات والأبعاد، ويبقى القيد الأصلي بتاريخه ويظهر عليه أنه معكوس. ',
+      'لا يُعدَّل القيد الأصلي ولا تُمَس الفترة التي سُجِّل فيها.'),
+    h('div', { class: 'field' }, h('label', { for: 'rev-date' }, 'تاريخ العكس', h('span', { class: 'req' }, '*')), date,
+      h('small', { class: 'help' }, `لا يسبق تاريخ القيد (${e.entry_date}).`)),
+    h('div', { class: 'field' }, h('label', { for: 'rev-reason' }, 'سبب العكس', h('span', { class: 'req' }, '*')), reason));
+  const go = h('button', { class: 'btn accent', onclick: async () => {
+    if (!date.value) { toast('اختر تاريخ العكس', 'bad'); date.focus(); return; }
+    if (date.value < e.entry_date) { toast('تاريخ العكس لا يسبق تاريخ القيد الأصلي', 'bad'); date.focus(); return; }
+    if (!reason.value.trim()) { toast('اكتب سبب العكس', 'bad'); reason.focus(); return; }
+    go.disabled = true;
+    try {
+      const r = await rpc('reverse_entry', { p_entry: e.id, p_date: date.value, p_reason: reason.value.trim() }, 'accounting');
+      toast(`عُكس القيد ${e.fiscal_year}-${e.entry_no} بالقيد ${r.entry_no}`, 'ok');
+      m.close(); done();
+    } catch (err) { toast(err.message, 'bad'); } finally { go.disabled = false; }
+  } }, 'عكس القيد');
+  m.foot.append(go, h('button', { class: 'btn', onclick: () => m.close() }, 'رجوع'));
+  setTimeout(() => reason.focus(), 30);
+}
+
 // تعديل قيد محفوظ: نفس المحرر، مع سبب إجباري
 async function editDialog(e, lines, done) {
   const lk = await loadLookups(e.company_id, { force: true });

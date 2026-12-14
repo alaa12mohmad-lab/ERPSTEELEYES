@@ -202,12 +202,14 @@ export function renderCashFlow(el) {
   const from = dateInput(yearStart()); const to = dateInput(today());
   const go = frame(el, [sel, h('span', {}, 'من'), from, h('span', {}, 'إلى'), to], async (out) => {
     const ids = sel.value ? [sel.value] : state.companies().map((c) => c.id);
-    const [rows, open, close, openIn] = await Promise.all([
+    const [rows, open, close, openIn, bridge] = await Promise.all([
       rpc('cash_flow_direct', { p_companies: ids, p_from: from.value, p_to: to.value }, 'accounting'),
       rpc('cash_total', { p_companies: ids, p_date: addDays(from.value, -1) }, 'accounting'),
       rpc('cash_total', { p_companies: ids, p_date: to.value }, 'accounting'),
       // قبل تشغيل التحديث 043 الدالة غير موجودة: يعود العرض القديم (سطر الأرصدة الافتتاحية منفصل)
       rpc('cash_opening_entries', { p_companies: ids, p_from: from.value, p_to: to.value }, 'accounting').catch(() => null),
+      // إيضاح مطابقة الأصول الثابتة (التحديث 044) — قبله لا يظهر الإيضاح
+      rpc('capex_bridge', { p_companies: ids, p_from: from.value, p_to: to.value }, 'accounting').catch(() => null),
     ]);
     const months = [...new Set(rows.map((r) => r.period))].sort();
     const mlabel = (d) => new Intl.DateTimeFormat('ar-EG', { month: 'short', year: '2-digit' }).format(new Date(d + 'T00:00:00'));
@@ -245,11 +247,28 @@ export function renderCashFlow(el) {
           Math.abs(other) > 0.005 ? h('tr', { class: 'fin-account', title: 'الفرق بين (أول المدة + صافي التغير) وآخر المدة — غالبًا تقريب في توزيع القيود المركبة' },
             h('td', {}, otherLabel), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(other))) : null,
           h('tr', { class: 'fin-grand' }, h('td', {}, 'النقدية آخر المدة'), h('td', { colspan: months.length }), h('td', { class: 'num' }, N(close))))))),
-      h('p', { class: 'help' }, 'يُحدَّد البند من «بند التدفق» المكتوب على الحساب في الشجرة، وإلا من نوع الحساب. التحويل بين الصندوق والبنك لا يظهر لأنه ليس داخلًا ولا خارجًا.'));
+      bridgeBlock(bridge),
+      h('p', { class: 'help' }, 'يُحدَّد البند من «بند التدفق» المكتوب على الحساب في الشجرة، وإلا من نوع الحساب. التحويل بين الصندوق والبنك لا يظهر لأنه ليس داخلًا ولا خارجًا. '
+        + 'في القيد الذي فيه أكثر من حركة نقدية يُقابَل كل سطر نقدية أولًا بالسطر الذي يساويه في المبلغ، ويُوزَّع الباقي بالنسبة. '
+        + 'والمدفوع لمورد باع للشركة أصولًا ثابتة يُقسَّم بنسبة فواتيره بين الأصول وضريبتها وباقي مشترياته.'));
     aoa.push([], ['النقدية أول المدة', opening], ...(Math.abs(other) > 0.005 ? [[otherLabel, other]] : []), ['النقدية آخر المدة', Number(close)]);
+    if (hasBridge(bridge)) aoa.push([], ['إيضاح: مطابقة شراء الأصول الثابتة مع الدفتر'], ...bridge.map((r) => [r.label, Number(r.amount)]));
     return { name: 'التدفقات النقدية', print: { company: sel.value ? cname(sel.value) : 'كل الشركات', period: `من ${from.value} إلى ${to.value}`, fit: true, sign: true }, aoa };
   });
   go();
+}
+
+// إيضاح المطابقة: إضافات الأصول في الدفتر ← المدفوع لشراء الأصول في التدفقات (يظهر لو فيه إضافات أو شراء في الفترة)
+const hasBridge = (b) => Array.isArray(b) && b.some((r) => (r.sort === 10 || r.sort === 60) && Math.abs(Number(r.amount)) > 0.005);
+function bridgeBlock(b) {
+  if (!hasBridge(b)) return null;
+  const cls = (r) => (r.sort === 60 ? 'fin-grand' : r.sort === 10 ? 'fin-subtotal' : 'fin-account');
+  return h('div', { class: 'card fin' }, h('h3', {}, 'إيضاح: مطابقة شراء الأصول الثابتة مع الدفتر'),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'grid report fin-table' }, h('tbody', {},
+      ...b.map((r) => h('tr', { class: cls(r) }, h('td', { style: r.sort === 21 ? 'padding-inline-start:2em' : '' }, r.label.trim()),
+        h('td', { class: neg(r.amount) }, N(Number(r.amount)))))))),
+    h('p', { class: 'help' }, 'الإضافات هي المدين على حسابات الأصول الثابتة في الفترة (من غير القيد الافتتاحي). غير النقدي: أصل مقابله ليس نقدية ولا موردًا، مثل أصل قدّمه الشريك. '
+      + 'المسدد لموردي الأصول يشمل ما سُدِّد في الفترة عن مشتريات سابقة. وفرق التوزيع يظهر لو قيد مجمّع فيه شراء أصل ولم يُقابَل سطره بالمبلغ.'));
 }
 
 // ---------------------------------------------------------------------
