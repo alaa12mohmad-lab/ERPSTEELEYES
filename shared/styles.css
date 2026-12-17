@@ -456,6 +456,7 @@ td.num.neg { color: var(--bad); }
 .inv-st.error { color: var(--bad); }
 .inv-st.warn { color: var(--warn); }
 .inv-st.info { color: var(--ok); }
+.inv-orig { padding: 1px 6px; min-height: 0; font-size: .78em; margin-inline-start: 3px; vertical-align: middle; }
 .cell-input.warnbox { border-color: var(--req-line); background: var(--req-bg); }
 table.je-grid tr.cancelled td { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--line-2); }
 table.je-grid tr.cancelled td.je-no { text-decoration: none; }

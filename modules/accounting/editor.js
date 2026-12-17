@@ -22,7 +22,8 @@ export function lineFromSaved(l) {
   return { account_id: l.account_id, debit: Number(l.debit) ? String(l.debit) : '', credit: Number(l.credit) ? String(l.credit) : '',
     party_id: l.party_id, employee_id: l.employee_id, project_id: l.project_id, cost_center_id: l.cost_center_id, equipment_id: l.equipment_id,
     item_id: l.item_id || null, description: l.line_description || '', invoice_no: l.invoice_no || '', invoice_date: l.invoice_date || '', due_date: l.due_date || '',
-    tax_base: l.tax_base ? String(l.tax_base) : '', tax_category: l.tax_category && l.tax_category !== 'standard' ? l.tax_category : '' };
+    tax_base: l.tax_base ? String(l.tax_base) : '', tax_category: l.tax_category && l.tax_category !== 'standard' ? l.tax_category : '',
+    _saved: true };   // سطر محفوظ: النقل التلقائي لا يغيّر طرفه ولا رقم فاتورته ولا تاريخها (ملاحظة 25)
 }
 
 // أعمدة الصفحة. يمكن للمستخدم إخفاء الاختيارية منها، وتظهر تلقائيًا إذا احتوت بيانات أو تطلّبها حساب في الصفحة
@@ -118,12 +119,14 @@ export function createEditor(opts) {
   const canCategory = (l) => { const a = accRow(l.account_id); return !!a && a.vat_role === 'none' && ['revenue', 'expense', 'asset'].includes(a.account_type); };
   const taxLine = (l) => isVat(l) || (canCategory(l) && ['zero', 'exempt'].includes(l.tax_category));
 
-  // النقل التلقائي داخل القيد (القيمة المنقولة تتحدّث إذا تغيّر مصدرها، وإذا كتبها المستخدم بنفسه لا تُمَس):
+  // النقل التلقائي داخل القيد (القيمة المنقولة تتحدّث إذا تغيّر مصدرها، وإذا كتبها المستخدم بنفسه لا تُمَس).
+  //   لا يمس: الأسطر المحفوظة عند تعديل قيد (اليوميات المجمّعة)، ولا خانة مسحها المستخدم بنفسه — تبقى فارغة (ملاحظة 25):
   //   رقم الفاتورة: إذا كان في القيد رقم واحد يُنقل إلى كل الأسطر الفارغة (مرجع للتتبع)
   //   الطرف: إذا كان في القيد طرف واحد يُنقل إلى سطر الضريبة وإلى كل سطر لا يخص حسابه الأطراف (مرجع فقط، لا يدخل في أرصدة الأطراف)
   //   تاريخ الفاتورة: لأي سطر فيه رقم فاتورة = تاريخ الفاتورة الوحيد في القيد، وإلا فتاريخ القيد
   function autofill(e) {
-    const src = (k) => [...new Set(e.lines.filter((l) => !l._auto?.[k]).map((l) => (typeof l[k] === 'string' ? l[k].trim() : l[k])).filter(Boolean))];
+    // سطر اختير له «الفاتورة الأصلية» لا يكون مصدرًا لرقم الفاتورة ولا لتاريخها (رقم الإشعار وتاريخه هما المرجع لباقي القيد)
+    const src = (k) => [...new Set(e.lines.filter((l) => !l._auto?.[k] && !(l._orig && k !== 'party_id')).map((l) => (typeof l[k] === 'string' ? l[k].trim() : l[k])).filter(Boolean))];
     const parties = src('party_id'), invs = src('invoice_no'), dates = src('invoice_date');
     e.lines.forEach((l) => {
       const c = ctrls.get(l); if (!c) return;
@@ -136,13 +139,15 @@ export function createEditor(opts) {
       };
       const row = accRow(l.account_id);
       const refOnly = !!row && (!row.party_kind || taxLine(l));
-      if (!l.party_id || a.party_id) { if (refOnly && !l.employee_id) put('party_id', parties.length === 1 ? parties[0] : null); else if (a.party_id) put('party_id', null); }
-      if (!l.invoice_no || a.invoice_no) put('invoice_no', l.account_id && invs.length === 1 ? invs[0] : '');
-      if (!l.invoice_date || a.invoice_date) put('invoice_date', (l.invoice_no || '').trim() ? (dates.length === 1 ? dates[0] : e.entry_date) : '');
+      const free = (k) => a[k] !== 'off' && (!l._saved || a[k] === true);
+      if (free('party_id') && (!l.party_id || a.party_id)) { if (refOnly && !l.employee_id) put('party_id', parties.length === 1 ? parties[0] : null); else if (a.party_id) put('party_id', null); }
+      if (free('invoice_no') && (!l.invoice_no || a.invoice_no)) put('invoice_no', l.account_id && invs.length === 1 ? invs[0] : '');
+      if (free('invoice_date') && (!l.invoice_date || a.invoice_date)) put('invoice_date', (l.invoice_no || '').trim() ? (dates.length === 1 ? dates[0] : e.entry_date) : '');
       c.refreshTax();
     });
   }
-  const manual = (l, k) => { if (l._auto) l._auto[k] = false; };
+  // المستخدم كتب الخانة بنفسه: لا تُمَس بعد كده، ولو مسحها تبقى فارغة ('off')
+  const manual = (l, k) => { const a = l._auto || (l._auto = {}); const v = l[k]; a[k] = (typeof v === 'string' ? v.trim() : v) ? false : 'off'; };
 
   // ===== تنبيه تكرار أرقام الفواتير أثناء الإدخال (تنبيه فقط — لا يمنع الحفظ) =====
   // سطر الفاتورة = مصروف/إيراد/ضريبة/أصل ثابت، أو حساب عملاء/موردين عليه طرف — في جهته الطبيعية (لا مرتجع ولا سداد)
@@ -253,6 +258,13 @@ export function createEditor(opts) {
       }
     }
     all.push(...pageDupes());
+    // ضريبة مدخلات على مورد بدون رقم ضريبي: تُرفض عند الحفظ، فنُنبّه من أول ما يُختار المورد (ملاحظة 30)
+    for (const e of entries) for (const l of e.lines) {
+      if (accRow(l.account_id)?.vat_role !== 'input' || !l.party_id) continue;
+      const p = lk.byId('parties', l.party_id)?.row;
+      if (p && !p.tax_number) all.push({ e, line: l, level: 'error',
+        message: `المورد «${p.name}» بدون رقم ضريبي: لا تُسجَّل عليه ضريبة مدخلات — سجّل المبلغ كاملًا كتكلفة، أو أضف رقمه الضريبي في بطاقة الطرف` });
+    }
     return all;
   }
 
@@ -268,7 +280,7 @@ export function createEditor(opts) {
     const errors = bad.some((r) => r.level === 'error');
     const MAX = 12;
     issueBar.replaceChildren(h('div', { class: 'notice inv-issues ' + (errors ? 'bad' : 'warn') },
-      h('div', { class: 'inv-issues-head' }, h('b', {}, `تنبيه أرقام الفواتير (${bad.length})`),
+      h('div', { class: 'inv-issues-head' }, h('b', {}, `تنبيهات قبل الحفظ (${bad.length})`),
         h('span', {}, errors ? ' — الأحمر سيُرفض عند الحفظ (الفاتورة نفسها للطرف نفسه). اضغط على التنبيه للانتقال إلى السطر.' : ' — التنبيه لا يمنع الحفظ؛ راجِع قبل الحفظ. اضغط على التنبيه للانتقال إلى السطر.')),
       h('ul', {}, bad.slice(0, MAX).map((r) => {
         const ei = entries.indexOf(r.e); const li = r.e.lines.indexOf(r.line);
@@ -378,6 +390,41 @@ export function createEditor(opts) {
     partyP.el.dataset.f = 'party';
     const invNo = h('input', { class: 'input cell-input inv', value: l.invoice_no || '', placeholder: 'رقم الفاتورة', 'data-f': 'inv', dir: 'ltr' });
     const invSt = h('span', { class: 'inv-st' });
+    // الفاتورة الأصلية (ملاحظة 11): على سطر حساب العميل/المورد في جهة الخصم (مرتجع أو سداد) يُختار رقم الفاتورة التي يُخصم منها السطر
+    //   من فواتير الطرف المفتوحة. رقم الإشعار يبقى على سطر الضريبة للإقرار — نفس طريقة إشعارات المبيعات الدائنة في النظام
+    const origBtn = h('button', { class: 'btn ghost sm inv-orig', type: 'button', tabindex: -1, style: { display: 'none' },
+      title: 'الفاتورة الأصلية: اختر الفاتورة التي يُخصم منها هذا المرتجع أو السداد (رقم الإشعار يبقى على سطر الضريبة للإقرار)',
+      onclick: () => pickOriginal() }, 'الأصلية');
+    const settleLine = () => {
+      const a = accRow(l.account_id);
+      if (!a || !l.party_id || !a.party_kind || a.party_kind === 'employee' || (a.vat_role || 'none') !== 'none' || !['asset', 'liability'].includes(a.account_type)) return false;
+      return a.account_type === 'liability' ? num(l.debit) > 0 : num(l.credit) > 0;
+    };
+    async function pickOriginal() {
+      const m = modal({ title: 'الفاتورة الأصلية', size: 'wide' });
+      const pname = lk.byId('parties', l.party_id)?.row?.name || '';
+      m.body.append(h('p', { class: 'muted', style: { marginTop: 0 } },
+        `فواتير «${pname}» المفتوحة على هذا الحساب. اختر الفاتورة التي يُخصم منها السطر؛ رقم الإشعار يبقى على سطر الضريبة.`));
+      const box = h('div', {}, h('p', { class: 'muted' }, 'جارٍ التحميل…')); m.body.append(box);
+      m.foot.append(h('button', { class: 'btn', onclick: () => m.close() }, 'إغلاق'));
+      let rows;
+      try { rows = await rpc('open_invoices', { p_company: company, p_as_of: e.entry_date || today(), p_party: l.party_id }, 'accounting'); }
+      catch (err) { box.replaceChildren(h('p', { class: 'notice bad' }, err.message)); return; }
+      rows = (rows || []).filter((r) => r.account_id === l.account_id && r.invoice_no && Number(r.remaining) > 0.005);
+      if (!rows.length) { box.replaceChildren(h('p', { class: 'muted' }, 'لا توجد فواتير مفتوحة لهذا الطرف على هذا الحساب حتى تاريخ القيد.')); return; }
+      const amt = num(l.debit) || num(l.credit);
+      box.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('thead', {}, h('tr', {}, ['رقم الفاتورة', 'التاريخ', 'القيد', 'القيمة', 'المتبقي', ''].map((x) => h('th', {}, x)))),
+        h('tbody', {}, rows.map((r) => h('tr', {},
+          h('td', { dir: 'ltr' }, r.invoice_no), h('td', {}, fmt.date(r.invoice_date)), h('td', {}, r.entry_ref),
+          h('td', { class: 'num' }, fmt.num(r.amount)),
+          h('td', { class: 'num' + (amt > Number(r.remaining) + 0.005 ? ' neg' : '') , title: amt > Number(r.remaining) + 0.005 ? 'مبلغ السطر أكبر من المتبقي من الفاتورة' : '' }, fmt.num(r.remaining)),
+          h('td', {}, h('button', { class: 'btn sm primary', onclick: () => {
+            l.invoice_no = r.invoice_no; invNo.value = r.invoice_no; manual(l, 'invoice_no'); l._orig = true;
+            l.invoice_date = r.invoice_date || ''; invDate.value = l.invoice_date; manual(l, 'invoice_date');
+            m.close(); autofill(e); changed(); scheduleCheck(e); table.classList.remove('hide-inv', 'hide-invdate');
+          } }, 'اختيار'))))))));
+    }
     const invDate = h('input', { class: 'input cell-input', type: 'date', value: l.invoice_date || '', 'data-f': 'invdate' });
     const dueDate = h('input', { class: 'input cell-input', type: 'date', value: l.due_date || '', 'data-f': 'due', title: 'تاريخ استحقاق الفاتورة إذا اختلف عن مدة سداد الطرف' });
     dueDate.addEventListener('change', () => { l.due_date = dueDate.value; changed(); });
@@ -405,6 +452,7 @@ export function createEditor(opts) {
       base.classList.toggle('warnbox', !!off);
       base.title = off ? `الضريبة ${fmt.num(amt)} لا تساوي ${rate * 100}% من المبلغ الخاضع (${fmt.num(round2(b * rate))}) — راجع الفاتورة` : 'المبلغ الخاضع للضريبة (قبل الضريبة)';
       const t = taxLine(l);
+      origBtn.style.display = settleLine() ? '' : 'none';
       [invNo, invDate].forEach((x) => x.classList.toggle('req', t));
       partyP.el.classList.toggle('req', t || accRow(l.account_id)?.party_rule === 'required');
     };
@@ -470,7 +518,7 @@ export function createEditor(opts) {
     dr.addEventListener('input', () => { l.debit = dr.value; if (dr.value.trim()) { cr.value = ''; l.credit = ''; } updateBadge(ei); refreshTax(); changed(); scheduleCheck(e); });
     cr.addEventListener('input', () => { l.credit = cr.value; if (cr.value.trim()) { dr.value = ''; l.debit = ''; } updateBadge(ei); refreshTax(); changed(); scheduleCheck(e); });
     partyP.el.addEventListener('change', () => setTimeout(onParty, 0));
-    invNo.addEventListener('input', () => { l.invoice_no = invNo.value; manual(l, 'invoice_no'); changed(); });
+    invNo.addEventListener('input', () => { l.invoice_no = invNo.value; manual(l, 'invoice_no'); l._orig = false; changed(); });
     invNo.addEventListener('change', () => { autofill(e); changed(); scheduleCheck(e); });
     invDate.addEventListener('change', () => { l.invoice_date = invDate.value; manual(l, 'invoice_date'); autofill(e); changed(); scheduleCheck(e); });
     base.addEventListener('input', () => { l.tax_base = base.value; refreshTax(); changed(); });
@@ -504,7 +552,7 @@ export function createEditor(opts) {
     } }, '×');
 
     return [h('td', { class: 'acc-cell c-acc' }, accP.el), h('td', { class: 'c-dr' }, dr), h('td', { class: 'c-cr' }, cr), h('td', { class: 'c-party' }, partyP.el),
-      h('td', { class: 'inv-cell c-inv' }, invNo, invSt), h('td', { class: 'c-invdate' }, invDate), h('td', { class: 'c-due' }, dueDate), h('td', { class: 'c-tax' }, base, cat),
+      h('td', { class: 'inv-cell c-inv' }, invNo, invSt, origBtn), h('td', { class: 'c-invdate' }, invDate), h('td', { class: 'c-due' }, dueDate), h('td', { class: 'c-tax' }, base, cat),
       h('td', { class: 'c-project' }, projP.el), h('td', { class: 'c-cc' }, ccP.el), h('td', { class: 'c-eq' }, eqP.el), h('td', { class: 'c-item' }, itemP.el), h('td', { class: 'c-note' }, note), h('td', { class: 'c-del' }, delBtn)];
   }
 

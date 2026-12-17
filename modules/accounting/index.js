@@ -14,6 +14,7 @@ import { renderSales } from './sales.js';
 import { renderQuotes } from './quotes.js';
 import { renderDrafts } from './drafts.js';
 import { renderIntegrity } from './integrity.js';
+import { renderReadiness } from './readiness.js';
 
 const IN = 'الإدخال', SETUP = 'الإعداد', REP = 'التقارير', TAX = 'الفواتير والضريبة', CASH = 'السيولة';
 
@@ -34,6 +35,7 @@ export default {
     { path: 'commitments', title: 'الالتزامات الثابتة', group: CASH, subtitle: 'إيجارات وأقساط ورواتب متكررة — تدخل في السيولة المتوقعة', render: renderCommitments },
     { path: 'accounts', title: 'شجرة الحسابات', group: SETUP, render: renderAccounts },
     { path: 'integrity', title: 'فحص سلامة البيانات', group: SETUP, subtitle: 'قواعد يجب أن تكون صحيحة دائمًا: توازن القيود والميزانية، والضريبة، والفواتير، والعقود — أي خطأ يظهر بالأحمر', render: renderIntegrity },
+    { path: 'readiness', title: 'جاهزية الإقفال', group: SETUP, subtitle: 'فحوصات قبل قيد الإقفال لكل شركة: الميزان، النقدية والبنوك، الأرصدة بلا طرف، الحسابات الوسيطة، الضريبة، الفترات المقفولة، والمعلّقات — قراءة فقط', render: renderReadiness },
     { path: 'closing', title: 'إقفال السنة', group: SETUP, subtitle: 'نقل صافي ربح السنة إلى الأرباح المحتجزة بقيد إقفال في 31/12', render: renderClosing, visible: () => state.can('accounting', 3) },
     { path: 'trial-balance', title: 'ميزان المراجعة', group: REP, render: renderTrialBalance },
     { path: 'statement', title: 'كشف حساب', group: REP, render: renderStatement },

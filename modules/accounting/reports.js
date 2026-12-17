@@ -581,15 +581,17 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
   m.body.append(h('div', { class: 'empty' }, 'جارٍ التحميل…'));
   let rows;
   try {
-    rows = await rpc('analysis_lines', { p_kind: kind, p_id: id, p_companies: companiesArg(), p_from: from || null, p_to: to || null }, 'accounting');
+    const args = { p_kind: kind, p_id: id, p_companies: companiesArg(), p_from: from || null, p_to: to || null };
+    // analysis_lines_party (045) تضيف المورد من القيد إن كان السطر بلا طرف — والقديمة احتياط لو التحديث لسه ماتشغّلش
+    rows = await rpc('analysis_lines_party', args, 'accounting').catch(() => rpc('analysis_lines', args, 'accounting'));
   } catch (e) { m.body.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
   const exp = rows.filter((r) => r.account_type === 'expense');
   const rev = rows.filter((r) => r.account_type === 'revenue');
   const sum = (a) => a.reduce((s, r) => s + Number(r.amount), 0);
   const tExp = sum(exp), tRev = sum(rev);
-  const MODES = [['account', 'بالحساب'], ['group', 'بالمجموعة'], ['item', 'بالبند']];
+  const MODES = [['account', 'بالحساب'], ['group', 'بالمجموعة'], ['item', 'بالبند'], ['party', 'بالمورد']];
   const keyOf = { account: (r) => [r.account_code, `${r.account_code} — ${r.account_name}`], group: (r) => [r.group_code, `${r.group_code} — ${r.group_name}`],
-    item: (r) => [r.item_name || '', r.item_name || 'بدون بند'] };
+    item: (r) => [r.item_name || '', r.item_name || 'بدون بند'], party: (r) => [r.party_name || '', r.party_name || 'بدون مورد'] };
   let mode = 'account'; let pick = null;
   const modeBar = h('div', { class: 'seg' });
   const chartBox = h('div', { class: 'an-chart' });
@@ -617,14 +619,15 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
       h('div', { class: 'toolbar', style: { margin: '14px 0 6px' } }, h('strong', {}, pick ? `أسطر: ${pick.name}` : 'كل الأسطر'),
         h('span', { class: 'help' }, `${list.length} سطر`), pick ? h('button', { class: 'btn sm', onclick: () => { pick = null; draw(); } }, 'عرض الكل') : ''),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
-        h('thead', {}, h('tr', {}, ['التاريخ', 'القيد', 'الشركة', 'الحساب', 'البند', 'بيان السطر', otherCol[0], 'المبلغ'].map((x) => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['التاريخ', 'القيد', 'الشركة', 'الحساب', 'البند', 'المورد / الطرف', 'بيان السطر', otherCol[0], 'المبلغ'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.length ? list.map((r) => h('tr', { onclick: () => openEntry(r.entry_id), class: r.account_type === 'revenue' ? 'group' : '' },
           h('td', {}, fmt.date(r.entry_date)), h('td', { class: 'ltr' }, r.entry_ref),
           h('td', {}, state.companyName(r.company_id), owner && r.company_id !== owner ? h('span', { class: 'badge warn', style: { marginInlineStart: '4px' } }, 'شركة أخرى') : ''),
           h('td', {}, `${r.account_code} — ${r.account_name}`), h('td', {}, r.item_name || ''),
-          h('td', { style: { whiteSpace: 'normal', maxWidth: '340px' } }, r.description || ''), h('td', {}, otherCol[1](r)),
+          h('td', { title: r.party_source === 'entry' ? 'السطر نفسه بلا طرف — هذا هو الطرف الوحيد في القيد' : '' }, r.party_name || '', r.party_source === 'entry' ? h('small', { class: 'muted' }, ' (من القيد)') : null),
+          h('td', { style: { whiteSpace: 'normal', maxWidth: '320px' } }, r.description || ''), h('td', {}, otherCol[1](r)),
           h('td', { class: 'num' }, (r.account_type === 'revenue' ? 'إيراد ' : '') + N(r.amount))))
-          : h('tr', {}, h('td', { colspan: 8, class: 'empty' }, 'لا توجد أسطر'))))));
+          : h('tr', {}, h('td', { colspan: 9, class: 'empty' }, 'لا توجد أسطر'))))));
   }
 
   function draw() {
@@ -634,7 +637,7 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
     chartBox.replaceChildren(
       tExp > 0 ? donut(top, tExp, onPick) : h('div', { class: 'empty' }, 'لا يوجد مصروف في الفترة'),
       h('div', { class: 'table-wrap', style: { flex: '1 1 320px' } }, h('table', { class: 'grid report' },
-        h('thead', {}, h('tr', {}, ['', mode === 'item' ? 'البند' : mode === 'group' ? 'المجموعة' : 'الحساب', 'المبلغ', 'النسبة', 'أسطر'].map((x) => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['', { item: 'البند', group: 'المجموعة', party: 'المورد / الطرف' }[mode] || 'الحساب', 'المبلغ', 'النسبة', 'أسطر'].map((x) => h('th', {}, x)))),
         h('tbody', {}, top.map((g) => h('tr', { onclick: () => onPick(g), class: pick?.key === g.key ? 'hl' : '' },
           h('td', { style: { width: '18px' } }, h('span', { class: 'an-sw', style: { background: g.color } })), h('td', {}, g.name),
           h('td', { class: 'num' }, N(g.amount)), h('td', { class: 'num' }, tExp ? (g.amount / tExp * 100).toFixed(1) + '%' : ''), h('td', { class: 'num' }, g.n)))),
@@ -679,9 +682,9 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
       ['الإيراد', tRev], ['المصروف', tExp], ['الصافي', tRev - tExp], [],
       [MODES.find((x) => x[0] === mode)[1], 'المبلغ', 'النسبة', 'أسطر'],
       ...all.map((g) => [g.name, g.amount, tExp ? Number((g.amount / tExp * 100).toFixed(1)) : 0, g.n]), [],
-      ['التاريخ', 'القيد', 'الشركة', 'الحساب', 'المجموعة', 'البند', 'بيان السطر', 'المشروع', 'المعدة', 'النوع', 'المبلغ'],
+      ['التاريخ', 'القيد', 'الشركة', 'الحساب', 'المجموعة', 'البند', 'المورد / الطرف', 'بيان السطر', 'المشروع', 'المعدة', 'النوع', 'المبلغ'],
       ...rows.map((r) => [r.entry_date, r.entry_ref, state.companyName(r.company_id), `${r.account_code} — ${r.account_name}`, `${r.group_code} — ${r.group_name}`,
-        r.item_name || '', r.description || '', r.project_name || '', r.equipment_name || '', r.account_type === 'revenue' ? 'إيراد' : 'مصروف', Number(r.amount)]),
+        r.item_name || '', r.party_name || '', r.description || '', r.project_name || '', r.equipment_name || '', r.account_type === 'revenue' ? 'إيراد' : 'مصروف', Number(r.amount)]),
     ]);
   };
   m.foot.append(h('button', { class: 'btn', onclick: doExport }, 'تصدير Excel'),

@@ -73,7 +73,7 @@ const MAX_ROWS = 200000;
 
 // دوال قراءة فقط تُرجع قوائم — آمن طلبها أكثر من مرة لجلب باقي الصفحات
 const READ_SETS = new Set([
-  'account_statement', 'party_statement', 'analysis_lines', 'cost_center_detail', 'cost_center_summary',
+  'account_statement', 'party_statement', 'analysis_lines', 'analysis_lines_party', 'cost_center_detail', 'cost_center_summary',
   'trial_balance', 'party_balances', 'open_invoices', 'open_invoices_net', 'vat_accounts_movement', 'intercompany_mixed_entries',
   'intercompany_reconciliation', 'equipment_summary', 'project_summary', 'check_invoices', 'pr_open_invoices',
   'integrity_check', 'income_statement', 'balance_sheet', 'cash_flow_direct', 'capex_bridge',
