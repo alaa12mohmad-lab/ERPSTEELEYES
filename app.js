@@ -28,10 +28,11 @@ import accountingModule from './modules/accounting/index.js';
 import paymentsModule from './modules/payments/index.js';
 import custodyModule from './modules/custody/index.js';
 import execModule from './modules/exec/index.js';
+import equipmentModule from './modules/equipment/index.js';
 import dashboardModule from './modules/dashboard/index.js';
 
 // كل قسم جديد يُضاف هنا فقط
-const MODULES = [dashboardModule, execModule, paymentsModule, custodyModule, accountingModule, coreModule, adminModule];
+const MODULES = [dashboardModule, execModule, equipmentModule, paymentsModule, custodyModule, accountingModule, coreModule, adminModule];
 
 const root = document.getElementById('app');
 

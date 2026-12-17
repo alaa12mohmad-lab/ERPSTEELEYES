@@ -456,35 +456,43 @@ export function renderProjects(el) {
   const to = h('input', { class: 'input', type: 'date', style: { width: 'auto' } });
   const onlyActive = h('input', { type: 'checkbox', checked: true });
   const go = frame(el, [h('span', { class: 'help' }, 'الشركات حسب اختيارك أعلى الشاشة'), h('span', {}, 'من'), from, h('span', {}, 'إلى'), to, h('label', { class: 'check' }, onlyActive, 'مشاريع لها حركة فقط')], async (out) => {
-    const [rows0, cs] = await Promise.all([rpc('project_summary', { p_companies: companiesArg(), p_from: from.value || null, p_to: to.value || null }, 'accounting'),
-      rpc('contract_status', { p_companies: companiesArg() }, 'accounting').catch(() => [])]);
-    let rows = rows0;
-    if (onlyActive.checked) rows = rows.filter((r) => Number(r.revenue) || Number(r.direct_cost) || Number(r.other_cost));
+    const [rows0, cs, ch] = await Promise.all([rpc('project_summary', { p_companies: companiesArg(), p_from: from.value || null, p_to: to.value || null }, 'accounting'),
+      rpc('contract_status', { p_companies: companiesArg() }, 'accounting').catch(() => []),
+      rpc('equipment_charges', { p_companies: companiesArg(), p_from: from.value || null, p_to: to.value || null, p_side: 'project' }, 'accounting').catch(() => [])]);
+    // المعدات المملوكة من التايم شيت (قسم المعدات): الإيجار الداخلي ناقص السواق اللي على المعدة — عرض فقط
+    const eqc = new Map();
+    for (const x of ch) { const e = eqc.get(x.project_id) || { amt: 0, drv: 0, hrs: 0 }; e.amt += Number(x.amount); e.drv += Number(x.driver_cost); e.hrs += Number(x.hours); eqc.set(x.project_id, e); }
+    let rows = rows0.map((r) => { const e = eqc.get(r.project_id); const eq = e ? e.amt - e.drv : 0;
+      return { ...r, eq_cost: eq, eq_info: e, profit_books: Number(r.profit), profit: Number(r.profit) - eq }; });
+    if (onlyActive.checked) rows = rows.filter((r) => Number(r.revenue) || Number(r.direct_cost) || Number(r.other_cost) || r.eq_cost);
     // عقود العملاء وأوامر الشراء على كل مشروع: القيمة الحالية والمفوتر حتى اليوم
     const po = {};
     for (const c of cs) if (c.kind !== 'subcontract' && c.status === 'active') {
       const x = po[c.project_id] || (po[c.project_id] = { value: 0, work: 0, n: 0 }); x.value += Number(c.current_value); x.work += Number(c.work_done); x.n += 1;
     }
     const ranked = [...rows].sort((a, b) => Number(b.profit) - Number(a.profit));
-    const t = rows.reduce((s, r) => { s.r += Number(r.revenue); s.d += Number(r.direct_cost); s.o += Number(r.other_cost); s.p += Number(r.profit); return s; }, { r: 0, d: 0, o: 0, p: 0 });
+    const t = rows.reduce((s, r) => { s.r += Number(r.revenue); s.d += Number(r.direct_cost); s.o += Number(r.other_cost); s.q += r.eq_cost; s.p += Number(r.profit); return s; }, { r: 0, d: 0, o: 0, q: 0, p: 0 });
+    const hasEq = rows.some((r) => r.eq_cost);
+    const eqCell = (r) => (!r.eq_cost ? '' : h('span', { title: `إيجار داخلي ${N(r.eq_info.amt)} — ${N(r.eq_info.hrs)} ساعة${r.eq_info.drv ? ` — ناقص سواق على المعدة ${N(r.eq_info.drv)}` : ''} — من التايم شيت، بلا قيود` }, N(r.eq_cost)));
     const scope = state.allCompaniesSelected() ? 'كل الشركات' : state.selectedCompanies.map((id) => state.companyName(id)).join(' + ');
     const poCell = (r) => { const x = po[r.project_id]; if (!x) return ''; const pc = x.value ? (x.work / x.value) * 100 : 0;
       return h('span', { title: `${x.n} عقد/أمر شراء — القيمة الحالية ${N(x.value)} — المفوتر ${N(x.work)}` }, N(x.value), h('div', { class: 'help', style: { direction: 'rtl', textAlign: 'start' } }, `مفوتر ${pc.toFixed(0)}% — ${N(x.work)}`)); };
     out.replaceChildren(
       ranked.length > 1 ? h('div', { class: 'card an-rank' }, h('div', { class: 'toolbar' }, h('strong', {}, 'ترتيب المشاريع بالربح'), h('span', { class: 'help' }, 'الإيراد − التكاليف في الفترة — اضغط على المشروع في الجدول للتحليل')),
-        hbars(ranked.map((r) => ({ label: `${r.code} — ${r.name}`, value: Number(r.profit), sub: `إيراد ${N(r.revenue)} — تكلفة ${N(Number(r.direct_cost) + Number(r.other_cost))}` })), { max: 12 })) : '',
-      h('div', { class: 'card' }, h('div', { class: 'toolbar' }, h('strong', {}, 'ربحية المشاريع'), h('span', { class: 'help' }, scope + ' — مجمل الربح قبل المصروفات الإدارية العامة')),
+        hbars(ranked.map((r) => ({ label: `${r.code} — ${r.name}`, value: Number(r.profit), sub: `إيراد ${N(r.revenue)} — تكلفة ${N(Number(r.direct_cost) + Number(r.other_cost) + r.eq_cost)}` })), { max: 12 })) : '',
+      h('div', { class: 'card' }, h('div', { class: 'toolbar' }, h('strong', {}, 'ربحية المشاريع'), h('span', { class: 'help' }, scope + ' — مجمل الربح قبل المصروفات الإدارية العامة'
+        + (hasEq ? '، وبعد إيجار المعدات المملوكة من التايم شيت (عرض فقط — القوائم المالية ما فيهاش التحميل الداخلي)' : ''))),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
-        h('thead', {}, h('tr', {}, ['الكود', 'المشروع', 'الشركة الرئيسية', 'قيمة العقد', 'العقود / أوامر الشراء', 'الإيراد', 'التكلفة المباشرة', 'تكاليف أخرى', 'الربح', 'الهامش', 'شركات لها قيود'].map((x) => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['الكود', 'المشروع', 'الشركة الرئيسية', 'قيمة العقد', 'العقود / أوامر الشراء', 'الإيراد', 'التكلفة المباشرة', 'تكاليف أخرى', 'معدات مملوكة (تايم شيت)', 'الربح', 'الهامش', 'شركات لها قيود'].map((x) => h('th', {}, x)))),
         h('tbody', {}, rows.length ? rows.map((r) => h('tr', { onclick: () => projectDetail(r, from.value, to.value) },
           h('td', { class: 'ltr' }, r.code), h('td', {}, r.name), h('td', {}, state.companyName(r.lead_company_id)), h('td', { class: 'num' }, N(r.contract_value)), h('td', { class: 'num' }, poCell(r)),
-          h('td', { class: 'num' }, N(r.revenue)), h('td', { class: 'num' }, N(r.direct_cost)), h('td', { class: 'num' }, N(r.other_cost)),
+          h('td', { class: 'num' }, N(r.revenue)), h('td', { class: 'num' }, N(r.direct_cost)), h('td', { class: 'num' }, N(r.other_cost)), h('td', { class: 'num' }, eqCell(r)),
           h('td', { class: neg(r.profit) }, N(r.profit)), h('td', { class: 'num' }, Number(r.revenue) ? (Number(r.profit) / Number(r.revenue) * 100).toFixed(1) + '%' : ''),
-          h('td', {}, r.companies_with_entries))) : h('tr', {}, h('td', { colspan: 11, class: 'empty' }, 'لا توجد حركات على المشاريع'))),
-        h('tfoot', {}, h('tr', {}, h('td', { colspan: 5 }, 'الإجمالي'), h('td', { class: 'num' }, N(t.r)), h('td', { class: 'num' }, N(t.d)), h('td', { class: 'num' }, N(t.o)),
+          h('td', {}, r.companies_with_entries))) : h('tr', {}, h('td', { colspan: 12, class: 'empty' }, 'لا توجد حركات على المشاريع'))),
+        h('tfoot', {}, h('tr', {}, h('td', { colspan: 5 }, 'الإجمالي'), h('td', { class: 'num' }, N(t.r)), h('td', { class: 'num' }, N(t.d)), h('td', { class: 'num' }, N(t.o)), h('td', { class: 'num' }, t.q ? N(t.q) : ''),
           h('td', { class: neg(t.p) }, N(t.p)), h('td', { colspan: 2 })))))));
-    return { name: 'ربحية المشاريع', aoa: [['الكود', 'المشروع', 'قيمة العقود / أوامر الشراء', 'المفوتر عليها', 'الإيراد', 'التكلفة المباشرة', 'تكاليف أخرى', 'الربح'],
-      ...rows.map((r) => [r.code, r.name, po[r.project_id]?.value || 0, po[r.project_id]?.work || 0, Number(r.revenue), Number(r.direct_cost), Number(r.other_cost), Number(r.profit)])] };
+    return { name: 'ربحية المشاريع', aoa: [['الكود', 'المشروع', 'قيمة العقود / أوامر الشراء', 'المفوتر عليها', 'الإيراد', 'التكلفة المباشرة', 'تكاليف أخرى', 'معدات مملوكة (تايم شيت)', 'الربح'],
+      ...rows.map((r) => [r.code, r.name, po[r.project_id]?.value || 0, po[r.project_id]?.work || 0, Number(r.revenue), Number(r.direct_cost), Number(r.other_cost), r.eq_cost, Number(r.profit)])] };
   });
   const off = state.onCompaniesChange(() => { if (document.body.contains(el)) go(); else off(); });
   go();
@@ -508,7 +516,7 @@ export function renderEquipment(el) {
         h('span', { class: 'help' }, 'إيراد المعدة − تكلفتها في الفترة. الأحمر = تكلفتها أكبر من إيرادها')),
         hbars(ranked.map((r) => ({ label: `${r.code} — ${r.name}`, value: Number(r.net), sub: `إيراد ${N(r.revenue)} — تكلفة ${N(r.expense)}` })), { max: 15 })) : '',
       h('div', { class: 'card' }, h('div', { class: 'toolbar' }, h('strong', {}, 'المعدات: الإيراد والمصروف'),
-      h('span', { class: 'help' }, 'العرض المحاسبي. الإيراد الداخلي يُضاف مع قسم تشغيل المعدات.')),
+      h('span', { class: 'help' }, 'العرض المحاسبي (كل الأسطر اللي عليها المعدة). الربح التشغيلي بالتايم شيت والإهلاك في «المعدات ← ربحية المعدات».')),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['الكود', 'المعدة', 'النوع', 'الملكية', 'الشركة', 'الإيراد', 'المصروف', 'الصافي', 'الهامش', 'صرفت عليها شركات أخرى'].map((x) => h('th', {}, x)))),
         h('tbody', {}, rows.length ? rows.map((r) => h('tr', { onclick: () => equipmentDetail(r, from.value, to.value) },
@@ -576,6 +584,24 @@ function donut(parts, total, onPick) {
   return svg;
 }
 
+// إيجار المعدات المملوكة من التايم شيت الشهري (قسم المعدات) كأسطر عرض في تحليل المشروع — بلا قيود
+//   والسواق اللي على المعدة يتشال من المشروع بسطر سالب
+async function equipmentChargeLines(projectId, from, to) {
+  const ch = await rpc('equipment_charges', { p_companies: companiesArg(), p_from: from || null, p_to: to || null, p_side: 'project' }, 'accounting').catch(() => []);
+  const U = { hour: 'ساعة', day: 'يوم', month: 'شهر' };
+  const end = (m) => { const [y, mo] = m.slice(0, 7).split('-').map(Number); return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10); };
+  const base = (x) => ({ entry_id: null, entry_date: end(x.month), entry_ref: 'تايم شيت', company_id: x.company_id, account_type: 'expense', item_name: null,
+    project_name: x.project_name, equipment_name: `${x.equipment_code} — ${x.equipment_name}`, party_name: `${state.companyName(x.eq_company_id)} (معدة مملوكة)`, party_source: null });
+  const out = [];
+  for (const x of ch.filter((c) => c.project_id === projectId)) {
+    if (Number(x.amount)) out.push({ ...base(x), account_code: 'TS', account_name: 'إيجار معدات مملوكة (داخلي)', group_code: 'TS', group_name: 'إيجار معدات مملوكة (داخلي)',
+      description: `${x.month.slice(0, 7)}: ${N(x.qty)} ${U[x.unit] || ''} × ${N(x.rate)}`, amount: Number(x.amount) });
+    if (Number(x.driver_cost)) out.push({ ...base(x), account_code: 'TS-D', account_name: 'سواق محمّل على المعدة', group_code: 'TS', group_name: 'إيجار معدات مملوكة (داخلي)',
+      description: `${x.month.slice(0, 7)}: تكلفة السواق داخلة في سعر المعدة${x.driver_name ? ' — ' + x.driver_name : ''}`, amount: -Number(x.driver_cost) });
+  }
+  return out;
+}
+
 async function analysisModal({ kind, id, title, from, to, owner }) {
   const m = modal({ title, size: 'wide' });
   m.body.append(h('div', { class: 'empty' }, 'جارٍ التحميل…'));
@@ -584,6 +610,7 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
     const args = { p_kind: kind, p_id: id, p_companies: companiesArg(), p_from: from || null, p_to: to || null };
     // analysis_lines_party (045) تضيف المورد من القيد إن كان السطر بلا طرف — والقديمة احتياط لو التحديث لسه ماتشغّلش
     rows = await rpc('analysis_lines_party', args, 'accounting').catch(() => rpc('analysis_lines', args, 'accounting'));
+    if (kind === 'project') rows = rows.concat(await equipmentChargeLines(id, from, to));
   } catch (e) { m.body.replaceChildren(h('div', { class: 'notice bad' }, e.message)); return; }
   const exp = rows.filter((r) => r.account_type === 'expense');
   const rev = rows.filter((r) => r.account_type === 'revenue');
@@ -620,7 +647,7 @@ async function analysisModal({ kind, id, title, from, to, owner }) {
         h('span', { class: 'help' }, `${list.length} سطر`), pick ? h('button', { class: 'btn sm', onclick: () => { pick = null; draw(); } }, 'عرض الكل') : ''),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['التاريخ', 'القيد', 'الشركة', 'الحساب', 'البند', 'المورد / الطرف', 'بيان السطر', otherCol[0], 'المبلغ'].map((x) => h('th', {}, x)))),
-        h('tbody', {}, list.length ? list.map((r) => h('tr', { onclick: () => openEntry(r.entry_id), class: r.account_type === 'revenue' ? 'group' : '' },
+        h('tbody', {}, list.length ? list.map((r) => h('tr', { onclick: () => r.entry_id && openEntry(r.entry_id), class: r.account_type === 'revenue' ? 'group' : '', title: r.entry_id ? '' : 'من التايم شيت الشهري (قسم المعدات) — عرض فقط بلا قيد' },
           h('td', {}, fmt.date(r.entry_date)), h('td', { class: 'ltr' }, r.entry_ref),
           h('td', {}, state.companyName(r.company_id), owner && r.company_id !== owner ? h('span', { class: 'badge warn', style: { marginInlineStart: '4px' } }, 'شركة أخرى') : ''),
           h('td', {}, `${r.account_code} — ${r.account_name}`), h('td', {}, r.item_name || ''),
