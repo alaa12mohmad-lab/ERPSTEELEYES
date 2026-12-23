@@ -77,7 +77,7 @@ export function renderSales(el) {
     out);
   [from, to, typeSel, stSel].forEach((x) => x.addEventListener('change', load));
   let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(draw, 200); });
-  let rows = []; let status = null; let links = new Map();
+  let rows = []; let status = null; let links = new Map(); let supAcc = new Set();
   const linkOf = (r) => (r.entry_id && !r.contract_id ? links.get(r.entry_id)?.[0] : null);
 
   async function load() {
@@ -88,7 +88,10 @@ export function renderSales(el) {
     const { data, error } = await qq;
     if (error) { out.replaceChildren(h('div', { class: 'notice bad' }, error.message)); return; }
     rows = data;
-    const appr = rows.filter((r) => r.doc_type === 'invoice' && r.display_state === 'approved');
+    const accIds = [...new Set(rows.map((r) => r.party_account_id).filter(Boolean))];
+    const sa = accIds.length ? await acc.from('accounts').select('id').in('id', accIds).eq('account_type', 'liability') : { data: [] };
+    supAcc = new Set((sa.data || []).map((x) => x.id));
+    const appr = rows.filter((r) => r.doc_type === 'invoice' && r.display_state === 'approved' && !supAcc.has(r.party_account_id));
     const [st, lk2] = await Promise.all([paidStatus(appr.map((r) => r.id)), linksByEntry(ids()).catch(() => new Map())]);
     status = st; links = lk2;
     draw();
@@ -100,7 +103,7 @@ export function renderSales(el) {
     const cnt = (s) => rows.filter((r) => r.display_state === s).length;
     const appr = rows.filter((r) => r.display_state === 'approved');
     const sgn = (r) => (r.doc_type === 'credit_note' ? -1 : 1);
-    const remaining = appr.filter((r) => r.doc_type === 'invoice').reduce((s, r) => {
+    const remaining = appr.filter((r) => r.doc_type === 'invoice' && !supAcc.has(r.party_account_id)).reduce((s, r) => {
       const st = status?.get(r.id);
       return s + (st ? Math.max(st.remaining, 0) : Number(r.net_amount) - Number(r.settled || 0));
     }, 0);
@@ -115,7 +118,8 @@ export function renderSales(el) {
       h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['الرقم', 'التاريخ', 'العميل', 'المشروع', 'المرجع', 'النوع', 'الصافي', 'المسدد', 'الباقي', 'الحالة'].map((x) => h('th', {}, x)))),
         h('tbody', {}, list.length ? list.map((r) => {
-          const isOpen = r.doc_type === 'invoice' && r.display_state === 'approved';
+          const sup = supAcc.has(r.party_account_id);
+          const isOpen = r.doc_type === 'invoice' && r.display_state === 'approved' && !sup;
           const st = isOpen ? status?.get(r.id) : null;
           const ln = linkOf(r);
           return h('tr', { class: r.display_state === 'cancelled' ? 'cancelled' : '', onclick: () => salesEditor({ id: r.id, onDone: load }) },
@@ -125,7 +129,7 @@ export function renderSales(el) {
               : r.original_no ? `على فاتورة ${r.original_no}` : ''),
             h('td', {}, r.doc_type === 'credit_note' ? h('span', { class: 'badge warn' }, 'إشعار دائن') : BK[r.bill_kind]),
             h('td', { class: 'num' }, h('b', {}, N(sgn(r) * r.net_amount))), h('td', { class: 'num' }, isOpen ? N(st ? st.paid : r.settled) : ''),
-            h('td', { class: 'num' }, isOpen ? leftCell(r, st) : ''),
+            h('td', { class: 'num' }, isOpen ? leftCell(r, st) : sup && r.doc_type === 'invoice' ? h('span', { class: 'badge', title: 'القيد على حساب الموردين للطرف نفسه' }, 'من حساب المورد') : ''),
             h('td', {}, badge(r.display_state), r.display_state === 'rejected' && r.reject_reason ? h('div', { class: 'help' }, r.reject_reason) : null));
         }) : h('tr', {}, h('td', { colspan: 10, class: 'empty' }, rows.length ? 'لا توجد نتائج' : 'لا توجد فواتير في هذه الفترة')))))));
   }
@@ -170,6 +174,8 @@ export async function salesEditor(opts = {}) {
   const prev = h('div');
   const err = h('p', { class: 'notice bad', style: { display: 'none', marginTop: '10px' } });
   let lk; let pk = {}; let contracts = []; let originals = []; let items = [];
+  // ملاحظة 38: فاتورة تُخصم من حساب المورد نفسه (مدين الموردين) بدل حساب العملاء
+  const supChk = h('input', { type: 'checkbox' }); let suppAccs = []; let setPartyAcc = () => {}; let setParty = () => {};
 
   const F = (label, input, o = {}) => h('div', { class: 'field' + (o.wide ? ' wide' : ''), style: o.hide ? { display: 'none' } : {} },
     h('label', {}, label, o.req ? h('span', { class: 'req' }, '*') : ''), input, o.help ? h('div', { class: 'help' }, o.help) : null);
@@ -184,10 +190,27 @@ export async function salesEditor(opts = {}) {
     ]);
     contracts = cs || []; originals = os || [];
     const A = (f) => lk.postable.filter((a) => f(a.row));
-    pk.party = picker({ options: lk.customers, listKey: 'si-party', value: inv?.party_id || opts.prefill?.party_id || null, placeholder: 'العميل', onChange: () => { fillRefs(); refresh(); } });
+    const mkParty = (sup, keep) => {
+      // مع «تُخصم من حساب المورد»: العملاء الذين هم موردون أيضًا فقط
+      const list = sup ? lk.customers.filter((x) => x.row.is_supplier) : lk.customers;
+      pk.party = picker({ options: list, listKey: sup ? 'si-party-sup' : 'si-party', value: keep && list.some((x) => x.id === keep) ? keep : null,
+        placeholder: sup ? 'عميل ومورد' : 'العميل', onChange: () => { fillRefs(); refresh(); } });
+      slot.party.replaceChildren(pk.party.el);
+    };
+    pk.party = { el: h('span') };
     pk.project = picker({ options: lk.projects, listKey: 'si-proj-' + co, value: inv?.project_id || opts.prefill?.project_id || null, placeholder: 'بدون مشروع', onChange: refresh });
     const partyAccs = A((r) => r.account_type === 'asset' && ['customer', 'any'].includes(r.party_kind) && r.vat_role === 'none');
-    pk.partyAcc = picker({ options: partyAccs, listKey: 'si-pacc-' + co, value: inv?.party_account_id || partyAccs[0]?.id || null, onChange: refresh });
+    suppAccs = A((r) => r.account_type === 'liability' && ['supplier', 'any'].includes(r.party_kind) && r.vat_role === 'none');
+    const curAcc = inv?.party_account_id || null;
+    supChk.checked = !!curAcc && suppAccs.some((a) => a.id === curAcc);
+    setPartyAcc = (sup, keep) => {
+      const list = sup ? suppAccs : partyAccs;
+      pk.partyAcc = picker({ options: list, listKey: (sup ? 'si-sacc-' : 'si-pacc-') + co, value: keep && list.some((a) => a.id === keep) ? keep : list[0]?.id || null, onChange: refresh });
+      slot.partyAcc.replaceChildren(pk.partyAcc.el);
+    };
+    setPartyAcc(supChk.checked, curAcc);
+    mkParty(supChk.checked, inv?.party_id || opts.prefill?.party_id || null);
+    setParty = (sup) => mkParty(sup, pk.party.id);
     const vats = A((r) => r.vat_role === 'output');
     pk.vat = picker({ options: vats, listKey: 'si-vat-' + co, value: inv ? inv.vat_account_id : opts.prefill?.no_vat ? null : vats[0]?.id || null, placeholder: 'بدون ضريبة', onChange: refresh });
     lk.revenue = A((r) => r.account_type === 'revenue');
@@ -383,20 +406,33 @@ export async function salesEditor(opts = {}) {
       F(credit ? 'رقم الإشعار (من المنارة)' : 'رقم الفاتورة (من المنارة)', no, { req: true }), F('التاريخ', date, { req: true }),
       credit ? null : F('تاريخ الاستحقاق', due, { help: 'فارغ = حسب مدة سداد العميل' }),
       F('المشروع', slot.project), F('حساب العميل', slot.partyAcc, { req: true }), F('حساب الضريبة', slot.vat, { help: 'فارغ = بدون ضريبة' }),
+      credit ? null : F('الخصم من حساب المورد', h('label', { class: 'check' }, supChk, ' تُخصم من حساب المورد نفسه'), { wide: true,
+        help: 'لطرف عميل ومورد معًا: القيد مدين حساب الموردين بصافي الفاتورة بدل حساب العملاء، فينقص المستحق له كأنه سداد، بلا قيد مقاصة. فاتورة عادية بلا عقد، وتبقى في سجل المبيعات والإقرار الضريبي.' }),
       fields.rec, fields.ret, F('ملاحظات', notes, { wide: true })),
     h('div', { class: 'section-title' }, credit ? 'المرتجع / الخصم' : 'البنود'), itemsBox, prev, err);
   [no, date, due, rec, ret].forEach((x) => { x.disabled = !editable; x.addEventListener('input', refresh); });
   notes.disabled = !editable; coSel.disabled = !!inv || !editable; refSel.disabled = !editable; kindSel.disabled = !editable; origSel.disabled = !!inv || !editable;
+  supChk.disabled = !editable;
+  supChk.addEventListener('change', () => {
+    if (supChk.checked && refSel.value) { refSel.value = ''; applyRef(false); }
+    setPartyAcc(supChk.checked, null);
+    setParty(supChk.checked);
+    refSel.disabled = supChk.checked || !editable;
+    refresh();
+  });
   coSel.addEventListener('change', loadCompany);
   refSel.addEventListener('change', () => applyRef(false));
   kindSel.addEventListener('change', () => applyRef(false));
   origSel.addEventListener('change', applyOriginal);
   await loadCompany();
+  refSel.disabled = supChk.checked || !editable;
   if (credit && !inv && opts.original_id) applyOriginal();
   if (inv) refresh(); else setTimeout(() => (credit ? origSel : no).focus(), 0);
 
   // بعد الاعتماد: حالة السداد بالصافي، والربط بأمر شراء (ملاحظة 17)، وتسجيل تحصيل (ملاحظة 18)
-  const approvedInv = inv?.display_state === 'approved' && !credit && inv.entry_id;
+  const isSupInv = !!inv && suppAccs.some((a) => a.id === inv.party_account_id);
+  if (isSupInv && inv.display_state === 'approved') payBox.replaceChildren('خُصمت من حساب المورد — لا تحصيل عليها');
+  const approvedInv = inv?.display_state === 'approved' && !credit && inv.entry_id && !isSupInv;
   let pay = null; let myLinks = [];
   if (approvedInv) {
     const [st, lm] = await Promise.all([paidStatus([inv.id]), linksByEntry([inv.company_id]).catch(() => new Map())]);

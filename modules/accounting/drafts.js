@@ -236,7 +236,7 @@ export async function draftEditor(opts = {}) {
     id: d?.id, company_id: coSel.value, kind: kindSel.value, title_kind: titleSel.value, lang: langSel.value, draft_date: date.value,
     party_id: pk.party?.id || null, customer_name: custName.value, customer_vat: custVat.value, customer_address: custAddr.value,
     attention: attention.value, subject: subject.value, project_id: pk.project?.id || null, contract_id: refSel.value || null,
-    items: items.map((x) => ({ description: x.description, unit: x.unit, qty: x.qty, price: x.price, equipment_id: x.equipment_id || null })), with_vat: vatOn.checked,
+    items: items.map((x) => ({ description: x.description, unit: x.unit, qty: x.qty, price: x.price, equipment_id: x.equipment_id || null, account_id: x.account_id || null })), with_vat: vatOn.checked,
     recovery: rec.value === '' ? null : Number(rec.value), retention: ret.value === '' ? null : Number(ret.value),
     print_notes: printNotes.value, notes: notes.value,
   });
@@ -377,7 +377,7 @@ export function convertDraft(d, onDone) {
     prefill: {
       party_id: d.party_id, project_id: d.project_id, no_vat: !d.contract_id && !d.with_vat,
       items: (d.items || []).map((x) => ({ description: [x.description, x.unit ? `(${x.unit})` : ''].filter(Boolean).join(' '), qty: x.qty, price: x.price,
-        equipment_id: x.equipment_id || null })),
+        equipment_id: x.equipment_id || null, account_id: x.account_id || undefined })),
       recovery: d.recovery, retention: d.retention, notes: `من المسودة ${draftRef(d)}`,
       compare_net: Number(d.net_amount), compare_label: draftRef(d),
     },

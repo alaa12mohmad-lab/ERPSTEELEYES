@@ -77,6 +77,7 @@ const READ_SETS = new Set([
   'trial_balance', 'party_balances', 'open_invoices', 'open_invoices_net', 'vat_accounts_movement', 'intercompany_mixed_entries',
   'intercompany_reconciliation', 'equipment_summary', 'project_summary', 'check_invoices', 'pr_open_invoices',
   'integrity_check', 'income_statement', 'balance_sheet', 'cash_flow_direct', 'capex_bridge', 'equipment_charges',
+  'equipment_division', 'depreciation_projection', 'equipment_fleet',
 ]);
 
 // يجلب كل صفوف استعلام select على صفحات. make() يُرجع استعلامًا جديدًا في كل مرة (بترتيب ثابت).
