@@ -61,6 +61,42 @@ export async function printReport(content, { title, company, period, fit = false
   setTimeout(() => window.print(), 60);
 }
 
+// طباعة على ورق الشركة (ترويستها) إن كانت لها ترويسة، وإلا برأس التقارير المعتاد.
+//   pages: [{ title, period, body }] — كل عنصر يبدأ في صفحة جديدة ومعه عنوانه وسطر التوقيعات (اختياري)
+//   الترويسة صورة بمقاس A4 طولي، فالطباعة هنا طولية دائمًا
+export async function printLetterhead(company, pages, { sign = false, fs = 'm', docTitle = '' } = {}) {
+  document.getElementById('print-area')?.remove();
+  document.getElementById('print-page')?.remove();
+  await refreshCompanies();
+  const { data: lh } = await core.from('company_letterheads').select('*').eq('company_id', company).eq('status', 'active').maybeSingle();
+  const hasLh = !!lh?.image;
+  const top = hasLh ? Number(lh.top_mm) : 12, bottom = hasLh ? Number(lh.bottom_mm) : 12, side = hasLh ? Number(lh.side_mm) : 14;
+  const clean = (n) => { const b = n.cloneNode(true); b.querySelectorAll('button, .fin-title, .no-print').forEach((x) => x.remove()); return b; };
+  const signRow = () => h('div', { class: 'pv-sign rp-sign' }, ['أعدّه', 'راجعه', 'اعتمده'].map((t) => h('div', {}, h('div', { class: 'pv-sl' }, t), h('div', { class: 'pv-line' }),
+    h('div', { class: 'rp-sd' }, 'التاريخ: ..../..../........'))));
+  const head = (p) => (hasLh ? h('div', { class: 'lh-head' }, h('div', { class: 'rp-title' }, p.title || ''), p.period ? h('div', { class: 'rp-period' }, p.period) : null)
+    : printHeader(company, p.title, p.period));
+  const area = h('div', { id: 'print-area', class: 'rp lh fs-' + fs },
+    hasLh ? h('img', { class: 'qt-bg', src: lh.image, alt: '' }) : null,
+    pages.map((p, i) => h('table', { class: 'qt-frame' + (i ? ' lh-break' : '') },
+      h('thead', {}, h('tr', {}, h('td', { style: { height: top + 'mm' } }))),
+      h('tfoot', {}, h('tr', {}, h('td', { style: { height: bottom + 'mm' } }))),
+      h('tbody', {}, h('tr', {}, h('td', { style: { padding: `0 ${side}mm` } },
+        head(p), clean(p.body), sign ? signRow() : null,
+        i === pages.length - 1 ? h('div', { class: 'pv-foot' }, printFooter(state.profile?.full_name, fmt.datetime)) : null))))));
+  const page = h('style', { id: 'print-page' }, '@media print { @page { size: A4 portrait; margin: 0; } }');
+  document.head.append(page);
+  document.body.append(area);
+  const oldTitle = document.title;
+  if (docTitle) document.title = docTitle.replace(/[\\/:*?"<>|]/g, '-');
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); area.remove(); page.remove(); document.title = oldTitle; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  const img = area.querySelector('.qt-bg');
+  if (img && !img.complete) await new Promise((r) => { img.onload = img.onerror = r; setTimeout(r, 3000); });
+  setTimeout(() => window.print(), 80);
+}
+
 // اختيارات الطباعة بجانب الزر: الاتجاه وحجم الخط
 function printControls(key) {
   const p = printPrefs(key);
@@ -82,6 +118,7 @@ export function frame(el, controls, onRun) {
   let last = null;
   const prn = h('button', { class: 'btn', onclick: () => {
     if (!out.childNodes.length) return window.print();
+    if (last?.printFn) return last.printFn({ orient: pc.orient.value, fs: pc.fs.value });
     // الشركة: من اختيار الشركة داخل التقرير، وإلا الشركات المختارة في الأعلى
     const coCtl = controls.find((c) => c?.dataset?.co);
     const all = state.companies().map((c) => c.id);
@@ -459,7 +496,7 @@ export function renderProjects(el) {
     const [rows0, cs, ch] = await Promise.all([rpc('project_summary', { p_companies: companiesArg(), p_from: from.value || null, p_to: to.value || null }, 'accounting'),
       rpc('contract_status', { p_companies: companiesArg() }, 'accounting').catch(() => []),
       rpc('equipment_charges', { p_companies: companiesArg(), p_from: from.value || null, p_to: to.value || null, p_side: 'project' }, 'accounting').catch(() => [])]);
-    // المعدات المملوكة من التايم شيت (قسم المعدات): الإيجار الداخلي ناقص السواق اللي على المعدة — عرض فقط
+    // المعدات المملوكة من التايم شيت (قسم المعدات): الإيجار الداخلي ناقص السائق المشمول في سعر المعدة — عرض فقط
     const eqc = new Map();
     for (const x of ch) { const e = eqc.get(x.project_id) || { amt: 0, drv: 0, hrs: 0 }; e.amt += Number(x.amount); e.drv += Number(x.driver_cost); e.hrs += Number(x.hours); eqc.set(x.project_id, e); }
     let rows = rows0.map((r) => { const e = eqc.get(r.project_id); const eq = e ? e.amt - e.drv : 0;
@@ -473,7 +510,7 @@ export function renderProjects(el) {
     const ranked = [...rows].sort((a, b) => Number(b.profit) - Number(a.profit));
     const t = rows.reduce((s, r) => { s.r += Number(r.revenue); s.d += Number(r.direct_cost); s.o += Number(r.other_cost); s.q += r.eq_cost; s.p += Number(r.profit); return s; }, { r: 0, d: 0, o: 0, q: 0, p: 0 });
     const hasEq = rows.some((r) => r.eq_cost);
-    const eqCell = (r) => (!r.eq_cost ? '' : h('span', { title: `إيجار داخلي ${N(r.eq_info.amt)} — ${N(r.eq_info.hrs)} ساعة${r.eq_info.drv ? ` — ناقص سواق على المعدة ${N(r.eq_info.drv)}` : ''} — من التايم شيت، بلا قيود` }, N(r.eq_cost)));
+    const eqCell = (r) => (!r.eq_cost ? '' : h('span', { title: `إيجار داخلي ${N(r.eq_info.amt)} — ${N(r.eq_info.hrs)} ساعة${r.eq_info.drv ? ` — ناقص السائق المشمول في سعر المعدة ${N(r.eq_info.drv)}` : ''} — من التايم شيت، بلا قيود` }, N(r.eq_cost)));
     const scope = state.allCompaniesSelected() ? 'كل الشركات' : state.selectedCompanies.map((id) => state.companyName(id)).join(' + ');
     const poCell = (r) => { const x = po[r.project_id]; if (!x) return ''; const pc = x.value ? (x.work / x.value) * 100 : 0;
       return h('span', { title: `${x.n} عقد/أمر شراء — القيمة الحالية ${N(x.value)} — المفوتر ${N(x.work)}` }, N(x.value), h('div', { class: 'help', style: { direction: 'rtl', textAlign: 'start' } }, `مفوتر ${pc.toFixed(0)}% — ${N(x.work)}`)); };
@@ -516,7 +553,7 @@ export function renderEquipment(el) {
         h('span', { class: 'help' }, 'إيراد المعدة − تكلفتها في الفترة. الأحمر = تكلفتها أكبر من إيرادها')),
         hbars(ranked.map((r) => ({ label: `${r.code} — ${r.name}`, value: Number(r.net), sub: `إيراد ${N(r.revenue)} — تكلفة ${N(r.expense)}` })), { max: 15 })) : '',
       h('div', { class: 'card' }, h('div', { class: 'toolbar' }, h('strong', {}, 'المعدات: الإيراد والمصروف'),
-      h('span', { class: 'help' }, 'العرض المحاسبي (كل الأسطر اللي عليها المعدة). الربح التشغيلي بالتايم شيت والإهلاك في «المعدات ← ربحية المعدات».')),
+      h('span', { class: 'help' }, 'العرض المحاسبي (كل الأسطر التي عليها المعدة). الربح التشغيلي بالتايم شيت والإهلاك في «المعدات ← قائمة دخل القسم»، وتاريخ المعدة كاملًا في «المعدات ← ملف المعدة».')),
       h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['الكود', 'المعدة', 'النوع', 'الملكية', 'الشركة', 'الإيراد', 'المصروف', 'الصافي', 'الهامش', 'صرفت عليها شركات أخرى'].map((x) => h('th', {}, x)))),
         h('tbody', {}, rows.length ? rows.map((r) => h('tr', { onclick: () => equipmentDetail(r, from.value, to.value) },
@@ -585,7 +622,7 @@ function donut(parts, total, onPick) {
 }
 
 // إيجار المعدات المملوكة من التايم شيت الشهري (قسم المعدات) كأسطر عرض في تحليل المشروع — بلا قيود
-//   والسواق اللي على المعدة يتشال من المشروع بسطر سالب
+//   وتكلفة السائق المشمولة في سعر المعدة تُخصم من المشروع بسطر سالب
 async function equipmentChargeLines(projectId, from, to) {
   const ch = await rpc('equipment_charges', { p_companies: companiesArg(), p_from: from || null, p_to: to || null, p_side: 'project' }, 'accounting').catch(() => []);
   const U = { hour: 'ساعة', day: 'يوم', month: 'شهر' };
@@ -596,8 +633,8 @@ async function equipmentChargeLines(projectId, from, to) {
   for (const x of ch.filter((c) => c.project_id === projectId)) {
     if (Number(x.amount)) out.push({ ...base(x), account_code: 'TS', account_name: 'إيجار معدات مملوكة (داخلي)', group_code: 'TS', group_name: 'إيجار معدات مملوكة (داخلي)',
       description: `${x.month.slice(0, 7)}: ${N(x.qty)} ${U[x.unit] || ''} × ${N(x.rate)}`, amount: Number(x.amount) });
-    if (Number(x.driver_cost)) out.push({ ...base(x), account_code: 'TS-D', account_name: 'سواق محمّل على المعدة', group_code: 'TS', group_name: 'إيجار معدات مملوكة (داخلي)',
-      description: `${x.month.slice(0, 7)}: تكلفة السواق داخلة في سعر المعدة${x.driver_name ? ' — ' + x.driver_name : ''}`, amount: -Number(x.driver_cost) });
+    if (Number(x.driver_cost)) out.push({ ...base(x), account_code: 'TS-D', account_name: 'السائق المحمّل على المعدة', group_code: 'TS', group_name: 'إيجار معدات مملوكة (داخلي)',
+      description: `${x.month.slice(0, 7)}: تكلفة السائق مشمولة في سعر المعدة${x.driver_name ? ' — ' + x.driver_name : ''}`, amount: -Number(x.driver_cost) });
   }
   return out;
 }
