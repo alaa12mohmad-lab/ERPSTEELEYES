@@ -1030,3 +1030,88 @@ table.grid tr.future td { color: var(--ink-3); }
 .rp.lh.fs-l table.grid { font-size: 10pt; }
 .rp dl.kv, .rp dl.kv.kv2 { display: grid; grid-template-columns: 32mm minmax(0, 1fr) 32mm minmax(0, 1fr); gap: 2px 8px; font-size: 9.5pt; }
 .rp dl.kv dt { color: #444; }
+
+/* ===================================================================
+   1.21.0 — الصندوق المجمع (pl-) ومراجعة المدير العام (rv-)
+   =================================================================== */
+.pl-kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.pl-kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.pl-kpi small { color: var(--ink-3); font-size: calc(13px * var(--fs, 1)); }
+.pl-kpi b { font-size: calc(22px * var(--fs, 1)); font-variant-numeric: tabular-nums; direction: ltr; text-align: right; }
+.pl-kpi.ok { border-color: var(--ok, #2e7d32); }
+.pl-kpi.bad { border-color: var(--bad); }
+.pl-eq { padding: 8px 12px; border-radius: 10px; font-size: calc(13.5px * var(--fs, 1)); margin-bottom: 10px; background: var(--surface-2); }
+.pl-eq.ok { color: var(--ink-2); }
+.pl-eq.bad { background: var(--bad-soft); color: var(--bad); }
+.pl-shares { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.pl-share { padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+.pl-share.bad { border-color: var(--bad); }
+.pl-big { font-size: calc(24px * var(--fs, 1)); font-weight: 700; font-variant-numeric: tabular-nums; direction: ltr; text-align: right; }
+.pl-bar { height: 6px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.pl-bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.ok-text { color: var(--ok, #2e7d32); font-size: calc(13px * var(--fs, 1)); }
+.pl-cu-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.pl-name { font-size: calc(17px * var(--fs, 1)); }
+.pl-rows { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.pl-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--surface); }
+.pl-row-main { display: grid; grid-template-columns: 140px 130px 1fr 200px 120px; gap: 6px; }
+.pl-row-extra { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pl-mini { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pl-mini > small { color: var(--ink-3); font-size: calc(11.5px * var(--fs, 1)); }
+.pl-row-extra > .pl-mini { flex: 0 1 170px; }
+.pl-row-extra .pl-file { align-self: flex-end; cursor: pointer; }
+.pl-file-in { display: none; }
+@media (max-width: 800px) { .pl-row-main { grid-template-columns: 1fr 1fr; } }
+.pl-issue { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 800px) { .pl-issue { grid-template-columns: 1fr; } }
+.pl-sumt { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--fs, 1)); }
+.pl-sumt td { padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.pl-sumt td.num { text-align: left; direction: ltr; font-variant-numeric: tabular-nums; }
+.pl-sumt tr.tot td { font-weight: 700; font-size: calc(16px * var(--fs, 1)); border-bottom: 0; border-top: 2px solid var(--ink-2); }
+table.grid tr.pl-rej td { background: var(--bad-soft); }
+table.grid tr.muted td { color: var(--ink-3); text-decoration: line-through; }
+.pl-denoms { max-width: 360px; }
+.pl-denoms input { max-width: 140px; }
+.pl-count-sum tr.pl-sub th { font-weight: 400; color: var(--ink-3); padding-inline-start: 18px; }
+.pl-count-sum td.num { text-align: left; direction: ltr; font-variant-numeric: tabular-nums; }
+.pl-count { display: flex; flex-direction: column; gap: 10px; }
+/* السند: نصف ورقة A4، نسختان بينهما خط قص */
+.pl-voucher { display: flex; flex-direction: column; gap: 8px; }
+.pl-v-head { display: flex; justify-content: space-between; align-items: center; }
+.pl-v-title { font-size: calc(18px * var(--fs, 1)); font-weight: 800; }
+.pl-v-no { border: 1.5px solid var(--ink-2); border-radius: 8px; padding: 4px 12px; text-align: center; display: flex; flex-direction: column; }
+.pl-v-no b { font-size: calc(18px * var(--fs, 1)); }
+.pl-v-table, .pl-v-exp { width: 100%; border-collapse: collapse; }
+.pl-v-table th, .pl-v-table td, .pl-v-exp th, .pl-v-exp td { border: 1px solid var(--line); padding: 4px 8px; text-align: start; }
+.pl-v-table th { width: 42%; background: var(--surface-2); font-weight: 600; }
+.pl-v-exp td.num { text-align: left; direction: ltr; }
+.rp .pl-print { break-inside: avoid; }
+.rp .pl-print.half { height: 131mm; overflow: hidden; display: flex; flex-direction: column; font-size: 9.5pt; }
+.rp .pl-print.half .pv-sign { margin-top: auto; padding-top: 10px; }
+.rp .pl-print.half .pl-v-table th, .rp .pl-print.half .pl-v-table td, .rp .pl-print.half .pl-v-exp th, .rp .pl-print.half .pl-v-exp td { border: 1px solid #000; padding: 2px 6px; font-size: 9.5pt; color: #000; }
+.rp .pl-print.half .pl-v-table th { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.rp .pl-print.half .pl-v-no { border-color: #000; }
+.rp .pl-cut { text-align: center; color: #555; font-size: 8pt; margin: 3mm 0; letter-spacing: 1px; }
+.rp .pl-print + .pl-print { break-before: page; }
+.rp .pl-cut + .pl-print { break-before: auto; }
+.rp .pl-kpi { border: 1px solid #000; }
+.rp .badge { border: 0; padding: 0; background: none !important; color: #000 !important; }
+/* مراجعة المدير العام */
+.rv-count { display: inline-block; min-width: 20px; padding: 0 6px; margin-inline-start: 6px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: calc(12px * var(--fs, 1)); font-weight: 700; }
+.btn.primary .rv-count { background: rgba(255,255,255,.25); color: inherit; }
+.rv-detail > td { background: var(--surface-2); padding: 10px 12px !important; }
+.rv-panel { display: flex; flex-direction: column; gap: 8px; }
+.rv-part { margin: 0 0 4px; flex-wrap: wrap; }
+.rv-part .combo { min-width: 180px; }
+.rv-table td:first-child { width: 32px; }
+.pl-st td { vertical-align: top; }
+.pl-st .pl-st-exp { min-width: 240px; }
+.pl-st td .combo { min-width: 190px; }
+.pl-st td.num { white-space: nowrap; }
+.pl-st .pl-st-act { white-space: nowrap; }
+.pl-st .pl-st-act .btn { margin-inline-end: 4px; }
+.pl-st td > .btn.sm { margin-top: 4px; }
+/* النافذة لا تتجاوز عرض الشاشة مهما اتسع محتواها: يتمرر الجدول داخلها */
+.overlay { grid-template-columns: minmax(0, 1fr); }
+.modal { min-width: 0; }
+.pl-st td > .btn.sm { display: block; margin-top: 4px; }

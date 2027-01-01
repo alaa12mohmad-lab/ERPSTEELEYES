@@ -6,6 +6,7 @@ import { acc, core, rpc, sb, updateRow } from '../../shared/sb.js';
 import { h, fmt, modal, toast, confirmDialog, askReason } from '../../shared/ui.js';
 import { state } from '../../shared/state.js';
 import { combo } from '../../shared/combo.js';
+import { renderPool, renderPoolCustodies, renderPoolSettlements, renderCounts, renderMyPool, poolList } from './pool.js';
 
 export const DOCS = { tax: 'فاتورة ضريبية', simplified: 'فاتورة مبسطة', receipt: 'إيصال دفع', none: 'بدون مستند' };
 const RULES = { accept: 'يُقبل', attach: 'يُقبل بمرفق إجباري', reject: 'لا يُقبل' };
@@ -621,13 +622,39 @@ async function widget(el) {
     isAcc(1) || isGm() ? h('a', { class: 'kpi', href: '#/custody/list' }, h('small', {}, 'عهد مفتوحة'), h('b', {}, String(cs.length)), h('span', {}, num(cs.reduce((s, c) => s + Number(c.balance), 0)))) : null));
 }
 
+// بطاقة الصندوق المجمع في لوحة التحكم
+async function poolWidget(el) {
+  const list = await poolList(true).catch(() => []);
+  if (!list.length) return put(el, h('div', { class: 'help' }, 'لم يُنشأ الصندوق المجمع بعد'));
+  const p = list[0];
+  const ov = await rpc('pool_overview', { p_pool: p.id }, 'accounting').catch(() => null);
+  if (!ov) return put(el, h('div', { class: 'help' }, 'تعذّر التحميل'));
+  put(el, h('div', { class: 'kpis' },
+    h('a', { class: 'kpi main', href: '#/custody/pool' }, h('small', {}, 'نقد ' + p.name), h('b', {}, num(ov.cash))),
+    h('a', { class: 'kpi', href: '#/custody/pool-custodies' }, h('small', {}, 'عهد لدى الموظفين'), h('b', {}, num(ov.custodies))),
+    h('a', { class: 'kpi', href: '#/custody/pool-settlements' }, h('small', {}, 'بانتظار التصفية'), h('b', {}, num(ov.unsettled))),
+    ov.pending?.settlements ? h('a', { class: 'kpi', href: '#/accounting/review' }, h('small', {}, 'تصفيات بانتظار المدير العام'), h('b', {}, String(ov.pending.settlements))) : null,
+    ov.balanced ? null : h('a', { class: 'kpi', href: '#/custody/pool' }, h('small', {}, '⚠ غير مطابق للدفاتر'), h('b', {}, num(Number(ov.total) - Number(ov.gl_total))))));
+}
+
+const POOL = 'الصندوق المجمع';
+const poolAny = () => !!state.profile?.pool?.any || !!state.profile?.is_admin;
+
 export default {
   code: 'custody',
   title: 'العهد',
   tabs: [
-    { path: 'list', title: 'العهد', wide: true, subtitle: 'العهدة مبلغ عند حاملها: تنقص بمصروفات معتمدة ومرحَّلة، أو بردّ الباقي', render: renderList },
-    { path: 'approvals', title: 'بانتظار موافقتي', visible: isGm, wide: true, subtitle: 'مصروفات العهد المقدَّمة: وافق، أو أرجع للتعديل، أو ارفض', render: renderApprovals },
-    { path: 'post', title: 'بانتظار الترحيل', group: 'المحاسبة', visible: () => isAcc(1), wide: true, subtitle: 'المعتمدة من المدير العام: راجع الحسابات ورحّل قيد التسوية', render: renderPost },
+    { path: 'pool', title: 'الصندوق المجمع', group: POOL, visible: poolAny, wide: true, subtitle: 'نقد مشترك تموّله الشركات: منه عهد الموظفين ومصروفات مباشرة، ويُصفّى على الشركات بعد مراجعة المدير العام', render: renderPool },
+    { path: 'pool-custodies', title: 'عهد الموظفين', group: POOL, visible: poolAny, wide: true, subtitle: 'عهدة مفتوحة واحدة لكل موظف: سجّل ما أحضره من مصاريف ثم اصرف الجديد — بسند مرقم باسمه', render: renderPoolCustodies },
+    { path: 'pool-settlements', title: 'التصفيات', group: POOL, visible: poolAny, wide: true, subtitle: 'يقترح النظام الشركة التي تتحمل كل مصروف، وتعدّل ثم ترسل للمدير العام، وباعتماده تُرحَّل القيود', render: renderPoolSettlements },
+    { path: 'counts', title: 'الجرد', group: POOL, visible: () => poolAny() || isAcc(2) || isGm(), wide: true, subtitle: 'جرد نقدي بالفئات لصندوق أي شركة أو للصندوق المجمع، يعتمده المدير العام', render: renderCounts },
+    { path: 'my-pool', title: 'عهدتي في المجمع', group: POOL, visible: () => !!state.profile?.pool?.holder, render: renderMyPool },
+    { path: 'list', title: 'العهد', group: 'عهد الشركات', wide: true, subtitle: 'العهدة مبلغ عند حاملها: تنقص بمصروفات معتمدة ومرحَّلة، أو بردّ الباقي', render: renderList },
+    { path: 'approvals', title: 'بانتظار موافقتي', group: 'عهد الشركات', visible: isGm, wide: true, subtitle: 'مصروفات العهد المقدَّمة: وافق، أو أرجع للتعديل، أو ارفض', render: renderApprovals },
+    { path: 'post', title: 'بانتظار الترحيل', group: 'عهد الشركات', visible: () => isAcc(1), wide: true, subtitle: 'المعتمدة من المدير العام: راجع الحسابات ورحّل قيد التسوية', render: renderPost },
   ],
-  widgets: [{ id: 'custody', title: 'العهد', size: 'sm', visible: () => C().holder || isGm() || isAcc(1), render: widget }],
+  widgets: [
+    { id: 'pool', title: 'الصندوق المجمع', size: 'sm', visible: () => !!state.profile?.pool?.any, render: poolWidget },
+    { id: 'custody', title: 'العهد', size: 'sm', visible: () => C().holder || isGm() || isAcc(1), render: widget },
+  ],
 };

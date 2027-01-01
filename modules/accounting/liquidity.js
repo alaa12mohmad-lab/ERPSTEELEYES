@@ -27,10 +27,18 @@ export function renderLiquidity(el) {
     const delta = (a, b) => { const d = a - b; return h('span', { class: d < 0 ? 'neg' : d > 0 ? 'pos' : '' }, (d > 0 ? '+' : '') + fmt.num(d)); };
     const low = rows.filter((r) => r.min_balance !== null && Number(r.balance) < Number(r.min_balance));
     const forecastBox = h('div');
+    // الصندوق المجمع: حسابه في كل شركة نقدية، ومحتواه نقد وعهد ومصروفات لم تُصفَّ بعد (048)
+    const poolBox = h('div');
+    rpc('pool_liquidity', { p_companies: ids, p_as_of: asOf.value }, 'accounting').then((pl) => {
+      poolBox.replaceChildren(...(pl || []).map((p) => h('div', { class: 'notice', style: { margin: '10px 0' } },
+        h('b', {}, p.pool), ` — داخل النقدية أعلاه بحساب «الصندوق المجمع» في كل شركة (حصة الشركات المختارة ${fmt.num(p.selected_share)}). محتوى الصندوق كله: `,
+        `نقد في الصندوق ${fmt.num(p.cash)} · عهد لدى الموظفين ${fmt.num(p.custodies)} · مصروفات بانتظار التصفية ${fmt.num(p.unsettled)}`)));
+    }).catch(() => {});
     out.replaceChildren(...[
       h('div', { class: 'kpis' },
         h('div', { class: 'kpi main' }, h('small', {}, 'إجمالي النقدية'), h('b', {}, fmt.num(total)), h('span', {}, 'مقارنة بالأسبوع الماضي: ', delta(total, sum(rows, 'balance_7d')))),
         ...byCo.map((g) => h('div', { class: 'kpi' }, h('small', {}, cname(g.id)), h('b', {}, fmt.num(sum(g.rows, 'balance'))), h('span', {}, 'مقارنة بالشهر الماضي: ', delta(sum(g.rows, 'balance'), sum(g.rows, 'balance_30d')))))),
+      poolBox,
       low.length ? h('div', { class: 'notice bad', style: { margin: '10px 0' } }, 'أقل من حد الأمان: ' + low.map((r) => `${r.name} (${cname(r.company_id)}) ${fmt.num(r.balance)} من ${fmt.num(r.min_balance)}`).join('، ')) : null,
       h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', { class: 'grid report' },
         h('thead', {}, h('tr', {}, ['الحساب', 'الرصيد', 'قبل أسبوع', 'التغير', 'قبل شهر', 'التغير', 'حد الأمان'].map((t) => h('th', {}, t)))),

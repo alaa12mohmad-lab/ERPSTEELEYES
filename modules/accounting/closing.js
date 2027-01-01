@@ -30,6 +30,14 @@ export function renderClosing(el) {
     const admin = state.profile?.is_admin;
     const date = h('input', { class: 'input', type: 'date', value: active ? data.locked_until : '', style: { width: 'auto' } });
     const set = async (until) => {
+      // 048: قيود لم يراجعها المدير العام تمنع القفل، ومصروفات المجمع غير المصفّاة تنبيه فقط
+      if (until) {
+        try {
+          const w = await rpc('lock_warnings', { p_company: co, p_until: until }, 'accounting');
+          if (w?.unreviewed > 0) return toast(`لا تُقفل الفترة: ${w.unreviewed} قيد لم يراجعه المدير العام بعد`, 'bad');
+          if ((w?.pool_unsettled || []).length && !await confirmDialog(`تنبيه: ${w.pool_unsettled.map((p) => `${p.pool} فيه ${p.count} مصروف بمبلغ ${fmt.num(p.amount)} بتاريخ الفترة لم يُصفَّ`).join('، ')} — ستدخل دفاتر الشركة في الفترة التالية عند تصفيتها. المتابعة؟`, { ok: 'متابعة القفل' })) return;
+        } catch { /* الفحص نفسه يتم في قاعدة البيانات عند القفل */ }
+      }
       const reason = await askReason(until ? `قفل الفترة حتى ${until}` : 'فتح الفترة المقفلة', { ok: until ? 'قفل' : 'فتح', note: until ? 'مثال: تقديم إقرار الربع الأول، أو إصدار القوائم المالية' : 'مثال: تصحيح طلبه المراجع — يُسجَّل في سجل المراجعة' });
       if (!reason) return;
       try { await rpc('set_period_lock', { p_company: co, p_until: until, p_reason: reason }, 'accounting'); toast(until ? `أُقفلت الفترة حتى ${until}` : 'فُتحت الفترة', 'ok'); drawLock(); }

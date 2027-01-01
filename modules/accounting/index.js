@@ -15,6 +15,7 @@ import { renderQuotes } from './quotes.js';
 import { renderDrafts } from './drafts.js';
 import { renderIntegrity } from './integrity.js';
 import { renderReadiness } from './readiness.js';
+import { renderReview, reviewWidget } from './review.js';
 
 const IN = 'الإدخال', SETUP = 'الإعداد', REP = 'التقارير', TAX = 'الفواتير والضريبة', CASH = 'السيولة';
 
@@ -22,6 +23,8 @@ export default {
   code: 'accounting',
   title: 'المحاسبة',
   tabs: [
+    { path: 'review', title: 'مراجعة المدير العام', group: IN, wide: true, visible: () => !!state.profile?.reviewer || state.can('accounting', 2),
+      subtitle: 'كل قيد من بداية 2027 يُرحَّل ويظهر هنا «بانتظار المراجعة» حتى يراجعه المدير العام — ولا تُقفل فترة فيها قيد لم يُراجع', render: renderReview },
     { path: 'journal', title: 'القيود', group: IN, wide: true, subtitle: 'صفحة قيود شبيهة بـ Excel تُحفظ كلها مرة واحدة. يُعدَّل القيد المحفوظ أو يُلغى أو يُحذف من نافذته، وكل تعديل مسجّل.', render: (el) => renderJournal(el) },
     { path: 'register', title: 'سجل القيود', group: IN, render: renderRegister },
     { path: 'proposed', title: 'القيود المقترحة', group: IN, render: renderProposed },
@@ -52,5 +55,6 @@ export default {
     { path: 'invoices', title: 'الفواتير', group: TAX, render: renderInvoices },
     { path: 'vat', title: 'الإقرار الضريبي', group: TAX, render: renderVatReturn },
   ],
+  widgets: [{ id: 'review', title: 'مراجعة المدير العام', size: 'sm', visible: () => !!state.profile?.reviewer || state.can('accounting', 2), render: reviewWidget }],
   search,
 };
